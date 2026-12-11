@@ -24,6 +24,7 @@ export class RunStore {
     this.subs = new Map();
     this.stateDir = stateDir;
     this.historyFile = stateDir ? path.join(stateDir, 'history.jsonl') : null;
+    this.archiveDir = stateDir ? path.join(stateDir, 'runs') : null;
     if (this.stateDir) fs.mkdirSync(this.stateDir, { recursive: true });
   }
 
@@ -188,6 +189,78 @@ export class RunStore {
       }).filter(Boolean);
     } catch {
       return [];
+    }
+  }
+
+  /* ==================== 关闭后的存档 ==================== */
+
+  /**
+   * 用户在页面上「关闭」某条进度时调用：把这次部署的完整现场落盘，
+   * 之后在历史页可以详细查看。
+   * 已经成功的只留一条摘要（hasDetail=false），不存日志 —— 成功的东西看摘要就够了。
+   * @returns {object|null} 存档记录（不含 log）
+   */
+  archive(run) {
+    if (!this.archiveDir || !run) return null;
+    fs.mkdirSync(this.archiveDir, { recursive: true });
+    const done = run.status === 'success';
+    const rec = {
+      id: run.id,
+      groupId: run.groupId,
+      service: run.service,
+      label: run.label,
+      env: run.env,
+      envLabel: run.envLabel,
+      branch: run.branch,
+      mode: run.mode,
+      status: run.status,
+      createdAt: run.createdAt,
+      startedAt: run.startedAt,
+      finishedAt: run.finishedAt,
+      durationMs: run.durationMs,
+      phases: run.phases,
+      result: run.result,
+      error: run.error,
+      archivedAt: nowIso(),
+      hasDetail: !done,
+      logCount: done ? 0 : run.log.length,
+      log: done ? [] : run.log.slice(-3000),
+    };
+    try {
+      fs.writeFileSync(path.join(this.archiveDir, `${run.id}.json`), JSON.stringify(rec));
+    } catch {
+      return null;
+    }
+    const { log, ...rest } = rec;
+    return rest;
+  }
+
+  /** 存档列表（不含日志），按创建时间倒序 */
+  listArchived(limit = 80) {
+    if (!this.archiveDir || !fs.existsSync(this.archiveDir)) return [];
+    const out = [];
+    for (const f of fs.readdirSync(this.archiveDir)) {
+      if (!f.endsWith('.json')) continue;
+      try {
+        const rec = JSON.parse(fs.readFileSync(path.join(this.archiveDir, f), 'utf8'));
+        const { log, ...rest } = rec;
+        out.push(rest);
+      } catch {
+        /* 坏文件跳过 */
+      }
+    }
+    out.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    return out.slice(0, limit);
+  }
+
+  getArchived(id) {
+    if (!this.archiveDir || !/^[A-Za-z0-9_-]+$/.test(String(id || ''))) return null;
+    const file = path.join(this.archiveDir, `${id}.json`);
+    if (!fs.existsSync(file)) return null;
+    try {
+      return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      return null;
     }
   }
 

@@ -52,6 +52,7 @@
           <p class="page-sub" id="deploySub">勾选部署关系 → 开始部署。构建、上传、启动、日志判活全自动。</p>
         </div>
         <div class="page-actions">
+          <button class="btn ghost sm" id="btnFoldDeploy">全部折叠</button>
           <button class="btn ghost sm" id="btnRefreshDeploy">刷新</button>
         </div>
       </div>
@@ -61,6 +62,10 @@
 
       <div class="action-bar" id="actionBar">
         <span class="ab-count" id="abCount">已选 0 条</span>
+        <button class="mini" id="btnRunsToggle" hidden>
+          <span id="runsToggleLabel">收起进度</span>
+          <span class="badge" id="runsCount">0</span>
+        </button>
         <div class="ab-spacer"></div>
         <label class="field inline">
           <span>模式</span>
@@ -144,7 +149,7 @@
       <div class="panel">
         <div class="table-wrap">
           <table class="table" id="historyTable">
-            <thead><tr><th>时间</th><th>模块</th><th>环境</th><th>分支</th><th>结果</th><th>耗时</th><th>摘要</th></tr></thead>
+            <thead><tr><th>时间</th><th>模块</th><th>环境</th><th>分支</th><th>结果</th><th>耗时</th><th>摘要</th><th></th></tr></thead>
             <tbody></tbody>
           </table>
         </div>

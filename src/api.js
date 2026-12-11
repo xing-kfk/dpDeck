@@ -348,11 +348,27 @@ export function createApi({ config, store, engine }) {
         return json(res, 200, { runs: store.list({ limit: Number(searchParams.get('limit') || 40) }) }), true;
       }
 
+      if (root === 'runs' && id === 'archived') {
+        // /api/runs/archived        → 存档列表
+        // /api/runs/archived/<id>   → 某条存档的完整现场（含日志）
+        if (action) {
+          const rec = store.getArchived(action);
+          if (!rec) return json(res, 404, { error: '没有这条存档' }), true;
+          return json(res, 200, { run: rec }), true;
+        }
+        return json(res, 200, { archived: store.listArchived(Number(searchParams.get('limit') || 80)) }), true;
+      }
+
       if (root === 'runs' && id) {
         const run = store.get(id);
         if (!run) return json(res, 404, { error: 'run 不存在' }), true;
         if (!action) return json(res, 200, { ...store.public(run), result: run.result, tail: run.log.slice(-200) }), true;
 
+        if (action === 'close' && m === 'POST') {
+          // 关闭 ≠ 取消：部署照常在后台跑完，只是页面上不再跟踪
+          const rec = store.archive(run);
+          return json(res, 200, { ok: true, archived: rec, hasDetail: !!rec?.hasDetail }), true;
+        }
         if (action === 'log') {
           const phase = searchParams.get('phase');
           const lines = Number(searchParams.get('lines') || 0);

@@ -16,6 +16,9 @@ import {
   MODULE_FIELDS,
   TARGET_FIELDS,
   LOG_FIELDS,
+  isCollapsed,
+  toggleCollapsed,
+  setCollapsedBulk,
 } from './core.js';
 import { S, refresh, servers, modules, targets, serverById, moduleById } from './state.js';
 
@@ -567,27 +570,43 @@ export function renderTargetsPage() {
       <button class="mini ${mode === 'env' ? 'on' : ''}" data-group="env">按环境</button>
       <button class="mini ${mode === 'server' ? 'on' : ''}" data-group="server">按服务器</button>
       <span class="grow"></span>
+      <button class="mini" data-fold="all">${groups.every((g) => isCollapsed(groupKeyOf(mode, g))) ? '全部展开' : '全部折叠'}</button>
       <span class="muted">${list.length} 条部署关系 · ${groups.length} 组</span>
     </div>
     ${groups
-      .map(
-        (g) => `<div class="group">
-        <div class="group-head">
+      .map((g) => {
+        const key = groupKeyOf(mode, g);
+        return `<div class="group ${isCollapsed(key) ? 'collapsed' : ''}" data-group-key="${esc(key)}">
+        <div class="group-head" data-group-toggle="${esc(key)}" title="点击折叠 / 展开">
+          <span class="caret">▾</span>
           <span class="group-name">${esc(g.name)}
             ${g.badge ? `<span class="badge ${g.badge === 'local' ? 'warn' : ''}">${esc(g.badge)}</span>` : ''}
           </span>
           ${g.sub ? `<span class="group-host">${esc(g.sub)}</span>` : ''}
           <span class="group-count">${g.rows.length} 条</span>
         </div>
-        ${targetTable(g.rows, { showServer: mode === 'env', showEnv: mode === 'server' })}
-      </div>`
-      )
+        <div class="group-body">${targetTable(g.rows, { showServer: mode === 'env', showEnv: mode === 'server' })}</div>
+      </div>`;
+      })
       .join('')}`;
 
   panel.onclick = async (e) => {
     const gBtn = e.target.closest('[data-group]');
     if (gBtn) {
       localStorage.setItem('dpdeck.targetGroup', gBtn.dataset.group);
+      return renderTargetsPage();
+    }
+    const head = e.target.closest('.group-head[data-group-toggle]');
+    if (head) {
+      const nowCollapsed = toggleCollapsed(head.dataset.groupToggle);
+      head.closest('.group')?.classList.toggle('collapsed', nowCollapsed);
+      return;
+    }
+    const foldBtn = e.target.closest('[data-fold]');
+    if (foldBtn) {
+      const keys = groups.map((g) => groupKeyOf(mode, g));
+      const allFolded = keys.every((k) => isCollapsed(k));
+      setCollapsedBulk(keys, !allFolded);
       return renderTargetsPage();
     }
     const btn = e.target.closest('[data-act]');
@@ -603,6 +622,8 @@ export function renderTargetsPage() {
     }
   };
 }
+
+const groupKeyOf = (mode, g) => `targets:${mode}:${g.key}`;
 
 const targetValues = (t) => ({
   ...t,
@@ -743,27 +764,100 @@ export async function bulkTarget() {
 export async function renderHistoryPage() {
   const tbody = $('#historyTable tbody');
   try {
-    const { history } = await api('/api/history?limit=80');
+    const [{ history }, { archived }] = await Promise.all([
+      api('/api/history?limit=80'),
+      api('/api/runs/archived?limit=80').catch(() => ({ archived: [] })),
+    ]);
     S.history = history;
-    if (!history.length) {
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="7">还没有部署记录</td></tr>';
+
+    // 落盘历史（只有摘要）+ 被关掉的进度存档（有完整现场）合并，按 id 去重
+    const byId = new Map();
+    for (const h of history) byId.set(h.id, { ...h });
+    for (const a of archived || []) {
+      const cur = byId.get(a.id);
+      if (cur) {
+        cur.hasDetail = !!a.hasDetail;
+        cur.archivedAt = a.archivedAt;
+      } else {
+        byId.set(a.id, {
+          id: a.id,
+          createdAt: a.createdAt,
+          service: a.service,
+          env: a.env,
+          branch: a.branch,
+          status: a.status,
+          durationMs: a.durationMs,
+          summary: a.result?.summary || a.error || '',
+          error: a.error,
+          hasDetail: !!a.hasDetail,
+          archivedAt: a.archivedAt,
+        });
+      }
+    }
+    const rows = [...byId.values()].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+    if (!rows.length) {
+      tbody.innerHTML = '<tr class="empty-row"><td colspan="8">还没有部署记录</td></tr>';
       return;
     }
-    tbody.innerHTML = history
+    tbody.innerHTML = rows
       .map(
-        (h) => `<tr>
+        (h) => `<tr data-id="${esc(h.id || '')}">
         <td class="mono">${esc(fmtTime(h.createdAt))}</td>
-        <td>${esc(h.service)}</td>
+        <td>${esc(h.service)}${h.archivedAt ? ' <span class="badge" title="这条进度是在页面上被关掉的">已关闭</span>' : ''}</td>
         <td>${esc(h.env || '—')}</td>
         <td class="mono">${esc(h.branch || '')}</td>
         <td><span class="pill ${STATUS_CLASS[h.status] || 'idle'}">${STATUS_TEXT[h.status] || h.status}</span></td>
         <td class="mono">${fmtMs(h.durationMs)}</td>
         <td class="ellip" title="${esc(h.summary || h.error || '')}">${esc(h.summary || h.error || '')}</td>
+        <td>${h.hasDetail ? '<button class="mini" data-act="detail">详情</button>' : ''}</td>
       </tr>`
       )
       .join('');
+
+    tbody.onclick = async (e) => {
+      const btn = e.target.closest('[data-act="detail"]');
+      if (!btn) return;
+      const tr = btn.closest('tr');
+      const id = tr.dataset.id;
+      const next = tr.nextElementSibling;
+      if (next && next.classList.contains('detail-row')) {
+        next.remove();
+        btn.textContent = '详情';
+        return;
+      }
+      btn.disabled = true;
+      btn.textContent = '加载中…';
+      try {
+        const { run } = await api(`/api/runs/archived/${id}`);
+        const detail = document.createElement('tr');
+        detail.className = 'detail-row';
+        detail.innerHTML = `<td colspan="8">
+          <div class="hist-detail">
+            <div class="hd-head">
+              <span class="mono">${esc(run.id)}</span>
+              <span>${esc(run.label || run.service || '')} · ${esc(run.branch || '')}</span>
+              <span class="muted">关闭于 ${esc(fmtTime(run.archivedAt))}</span>
+            </div>
+            <div class="hd-phases">${(run.phases || [])
+              .map((p) => `<span class="hd-ph ${esc(p.status)}">${esc(p.label)}${p.detail ? ` · ${esc(p.detail)}` : ''}</span>`)
+              .join('')}</div>
+            <div class="log">${(run.log || [])
+              .map((l) => `<div class="ln lv-${esc(l.level || 'out')}"><span class="t">${esc((l.t || '').slice(11, 19))}</span><span class="tx">${esc(l.text)}</span></div>`)
+              .join('')}</div>
+          </div>
+        </td>`;
+        tr.after(detail);
+        btn.textContent = '收起';
+      } catch (err) {
+        toast(`读取详情失败：${err.message}`, 'err');
+        btn.textContent = '详情';
+      } finally {
+        btn.disabled = false;
+      }
+    };
   } catch (e) {
-    tbody.innerHTML = `<tr class="empty-row"><td colspan="7">读取失败：${esc(e.message)}</td></tr>`;
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="8">读取失败：${esc(e.message)}</td></tr>`;
   }
 }
 

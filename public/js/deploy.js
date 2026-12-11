@@ -11,6 +11,9 @@ import {
   STATUS_TEXT,
   STATUS_CLASS,
   TERMINAL,
+  isCollapsed,
+  toggleCollapsed,
+  setCollapsedBulk,
 } from './core.js';
 import { S, targets, serverById, moduleById, envList } from './state.js';
 
@@ -90,8 +93,10 @@ function renderTargetRows() {
   box.innerHTML = [...groups.entries()]
     .map(([serverId, rows]) => {
       const srv = serverById(serverId);
-      return `<div class="group">
-        <div class="group-head">
+      const key = `deploy:${serverId}`;
+      return `<div class="group ${isCollapsed(key) ? 'collapsed' : ''}" data-group-key="${esc(key)}">
+        <div class="group-head" data-group-toggle="${esc(key)}" title="点击折叠 / 展开">
+          <span class="caret">▾</span>
           <span class="group-name">${esc(srv?.label || srv?.name || '服务器已删除')}
             ${srv ? `<span class="badge ${srv.transport === 'local' ? 'warn' : ''}">${esc(srv.transport)}</span>` : ''}
           </span>
@@ -101,7 +106,7 @@ function renderTargetRows() {
           )}</span>
           <span class="group-count">${rows.length} 个模块</span>
         </div>
-        ${rows.map((t) => rowHtml(t)).join('')}
+        <div class="group-body">${rows.map((t) => rowHtml(t)).join('')}</div>
       </div>`;
     })
     .join('');
@@ -109,6 +114,12 @@ function renderTargetRows() {
   box.onclick = onRowClick;
   box.onchange = onRowChange;
   $$('.branch-select', box).forEach((sel) => fillBranches(sel, sel.dataset.module));
+
+  const foldBtn = $('#btnFoldDeploy');
+  if (foldBtn) {
+    const keys = [...groups.keys()].map((id) => `deploy:${id}`);
+    foldBtn.textContent = keys.length && keys.every((k) => isCollapsed(k)) ? '全部展开' : '全部折叠';
+  }
 }
 
 function rowHtml(t) {
@@ -167,6 +178,15 @@ async function fillBranches(sel, moduleId) {
 }
 
 function onRowClick(e) {
+  // 分组头：折叠 / 展开
+  const head = e.target.closest('.group-head[data-group-toggle]');
+  if (head) {
+    const key = head.dataset.groupToggle;
+    const nowCollapsed = toggleCollapsed(key);
+    head.closest('.group')?.classList.toggle('collapsed', nowCollapsed);
+    return;
+  }
+
   const row = e.target.closest('.trow');
   if (!row) return;
   const id = row.dataset.id;
@@ -249,6 +269,14 @@ export function startBatch(runIds, runs) {
     box.prepend(root);
     connectStream(id);
   }
+  // 一次发太多条时，自动把进度收进底部操作栏，别把页面撑满
+  if (runIds.length > 3) {
+    runsDockOpen = false;
+    toast(`已把 ${runIds.length} 条部署进度收进底部操作栏，点「展开进度」查看`);
+  } else {
+    runsDockOpen = true;
+  }
+  updateRunsDock();
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -283,6 +311,8 @@ function createRunCard(run) {
       <span class="rc-id">${esc(run.id)}</span>
       <div class="rc-spacer"></div>
       <span class="rc-dur">0.0s</span>
+      <button class="mini btn-fold" title="收起 / 展开这条进度">收起</button>
+      <button class="mini btn-close" title="关闭这条进度（部署照常跑完，可在「历史」页查看详情）">关闭</button>
     </div>
     <div class="rc-phases">${Array.from({ length: phaseCount }, () => '<i class="ph pending"></i>').join('')}</div>
     <div class="ph-labels">${(run.phases || []).map((p) => `<span>${esc(p.label)}</span>`).join('')}</div>
@@ -312,11 +342,20 @@ function createRunCard(run) {
     errors: $('.cb-errors', root),
     phase: $('.lb-phase', root),
     cancel: $('.btn-cancel', root),
+    fold: $('.btn-fold', root),
+    close: $('.btn-close', root),
     lines: 0,
     snapshotDone: false,
+    folded: false,
   };
   refs.errors.onchange = () => refs.log.classList.toggle('filter-err', refs.errors.checked);
   refs.cancel.onclick = () => cancelRun(run.id);
+  refs.fold.onclick = () => {
+    refs.folded = !refs.folded;
+    refs.root.classList.toggle('folded', refs.folded);
+    refs.fold.textContent = refs.folded ? '展开' : '收起';
+  };
+  refs.close.onclick = () => closeRun(run.id);
 
   const card = { run, refs };
   S.cardMap.set(run.id, card);
@@ -389,6 +428,33 @@ export function tickDurations() {
       refs.dur.textContent = fmtMs(Date.now() - t0);
     }
   }
+  updateRunsDock();
+}
+
+/* ==================== 进度收纳（收进底部悬浮操作栏） ==================== */
+let runsDockOpen = true;
+let dockText = '';
+
+function updateRunsDock() {
+  const btn = $('#btnRunsToggle');
+  if (!btn) return;
+  const cards = [...S.cardMap.values()];
+  if (!cards.length) {
+    btn.hidden = true;
+    $('#view-deploy')?.classList.remove('runs-folded');
+    return;
+  }
+  btn.hidden = false;
+  const running = cards.filter((c) => !TERMINAL.has(c.run.status)).length;
+  const done = cards.length - running;
+  const text = running ? `${running} 进行中 · ${done} 已结束` : `${done} 已结束`;
+  if (text !== dockText) {
+    dockText = text;
+    $('#runsCount').textContent = text;
+  }
+  btn.classList.toggle('on', runsDockOpen);
+  $('#runsToggleLabel').textContent = runsDockOpen ? '收起进度' : '展开进度';
+  $('#view-deploy')?.classList.toggle('runs-folded', !runsDockOpen);
 }
 
 function appendLog(c, entries) {
@@ -477,12 +543,35 @@ async function cancelRun(runId) {
   }
 }
 
+/**
+ * 关闭一条进度卡片：部署在后台照常跑完，只是页面上不再跟踪。
+ * 关闭前把现场存档，之后在「历史」页可以详细查看（已成功的只留一条摘要）。
+ */
+async function closeRun(runId) {
+  const card = S.cardMap.get(runId);
+  if (!card) return;
+  try {
+    const r = await api(`/api/runs/${runId}/close`, { method: 'POST' });
+    const es = S.streams.get(runId);
+    if (es) {
+      es.close();
+      S.streams.delete(runId);
+    }
+    card.refs.root.remove();
+    S.cardMap.delete(runId);
+    updateRunsDock();
+    toast(r.hasDetail ? '已关闭，可在「历史」页查看详细日志' : '已关闭（已完成，只留一条摘要）', 'ok');
+  } catch (e) {
+    toast(`关闭失败：${e.message}`, 'err');
+  }
+}
+
 function maybeFinishBatch() {
   if (!S.batch || S.batch.finished) return;
-  const created = S.batch.runIds.filter((id) => S.cardMap.has(id));
-  if (created.length < S.batch.runIds.length) return; // 卡片还没建全，等下一轮
-  const runs = S.batch.runIds.map((id) => S.cardMap.get(id)?.run).filter(Boolean);
-  if (!runs.length || !runs.every((r) => TERMINAL.has(r.status))) return;
+  // 用 S.runs 判断（卡片可能被关掉，但 run 状态还在）
+  const runs = S.batch.runIds.map((id) => S.runs.get(id)).filter(Boolean);
+  if (runs.length < S.batch.runIds.length) return;
+  if (!runs.every((r) => TERMINAL.has(r.status))) return;
   S.batch.finished = true;
 
   const ok = runs.filter((r) => r.status === 'success').length;
@@ -514,4 +603,20 @@ function maybeFinishBatch() {
 export function bindDeployPage() {
   $('#btnDeploy').onclick = () => deployTargets();
   $('#btnRefreshDeploy').onclick = () => document.dispatchEvent(new Event('dpdeck:changed'));
+  const toggle = $('#btnRunsToggle');
+  if (toggle) {
+    toggle.onclick = () => {
+      runsDockOpen = !runsDockOpen;
+      updateRunsDock();
+    };
+  }
+  const foldAll = $('#btnFoldDeploy');
+  if (foldAll) {
+    foldAll.onclick = () => {
+      const keys = [...document.querySelectorAll('#targetList .group[data-group-key]')].map((g) => g.dataset.groupKey);
+      const allFolded = keys.length > 0 && keys.every((k) => isCollapsed(k));
+      setCollapsedBulk(keys, !allFolded);
+      renderDeployPage();
+    };
+  }
 }

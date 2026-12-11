@@ -91,6 +91,54 @@ export const STATUS_CLASS = {
 };
 export const TERMINAL = new Set(['success', 'failed', 'timeout', 'canceled', 'skipped']);
 
+/* ==================== 分组折叠（状态存 localStorage） ==================== */
+const COLLAPSE_KEY = 'dpdeck.collapsed';
+let collapsedSet = null;
+
+function collapsed() {
+  if (!collapsedSet) {
+    try {
+      collapsedSet = new Set(JSON.parse(localStorage.getItem(COLLAPSE_KEY) || '[]'));
+    } catch {
+      collapsedSet = new Set();
+    }
+  }
+  return collapsedSet;
+}
+
+function saveCollapsed() {
+  try {
+    localStorage.setItem(COLLAPSE_KEY, JSON.stringify([...collapsed()]));
+  } catch {
+    /* 存不了就算了，只影响本次会话 */
+  }
+}
+
+export const isCollapsed = (key) => collapsed().has(key);
+
+/** 切换某个分组的折叠状态，返回切换后是否折叠 */
+export function toggleCollapsed(key) {
+  const s = collapsed();
+  if (s.has(key)) s.delete(key);
+  else s.add(key);
+  saveCollapsed();
+  return s.has(key);
+}
+
+/** 整页一起折叠 / 展开：keys 是这一页所有分组的 key */
+export function setCollapsedBulk(keys, wantCollapsed) {
+  const s = collapsed();
+  for (const k of keys) {
+    if (wantCollapsed) s.add(k);
+    else s.delete(k);
+  }
+  saveCollapsed();
+}
+
+/** 分组头部：点一下折叠/展开 */
+export const groupHeadHtml = (key) =>
+  `<span class="caret" data-group-toggle="${esc(key)}" title="折叠 / 展开">▾</span>`;
+
 /* ==================== 抽屉表单 ==================== */
 let activeClose = null;
 
