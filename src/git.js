@@ -106,9 +106,12 @@ export async function gitInfo(workspace) {
  *   1. 目标分支 == 当前分支            → 直接用工作区
  *   2. 目标分支的提交 == 本地当前提交   → 直接用工作区（版本一样，没必要另开 worktree）
  *   3. 版本不同                        → 在 dpDeck 同级目录建独立 worktree，绝不动你正在写的工作区
- * 返回 { dir, branch, mode, commit, repoRoot, worktree }
+ *
+ * inUse(dir) 用来问「这个目录是不是正被另一条部署用着」。并发部署同一个模块、同一个分支时，
+ * 后一条必须**复用**前一条的 worktree，而不能当成「上次残留」删掉 —— 那会把前一条的构建目录抽走。
+ * @returns {{dir:string, branch:string, mode:string, commit:string, worktree:boolean}}
  */
-export async function ensureSource(workspace, branch, { onLine } = {}) {
+export async function ensureSource(workspace, branch, { onLine, inUse } = {}) {
   const info = await gitInfo(workspace);
   if (!info.isRepo) throw new Error(info.error || '不是 git 仓库');
 
@@ -145,6 +148,15 @@ export async function ensureSource(workspace, branch, { onLine } = {}) {
 
   const dir = worktreeDir(info.root, target);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
+
+  // 同一个分支正被另一条部署用着 → 直接复用，绝不能删。
+  // 两条部署共用同一个 worktree 是安全的：内容同分支同提交，
+  // 构建由 deploy.js 的构建锁串行（后一条等前一条打完再开始）。
+  if (fs.existsSync(dir) && inUse?.(dir)) {
+    onLine?.('info', `复用正在使用的 worktree（同分支并发，构建会排队，不会中断前一条）: ${dir}`);
+    return { dir, branch: target, mode: 'worktree', commit: await headCommit(dir), repoRoot: info.root, worktree: true };
+  }
+
   // 上次异常退出可能留下残留目录/登记，先清干净再重建（用完就删，不做保留）
   if (fs.existsSync(dir)) {
     onLine?.('info', `清理上次残留的 worktree: ${dir}`);

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { exec, fmtMs, stripAnsi } from './util.js';
 import { Transport } from './transport.js';
@@ -7,6 +8,29 @@ import { findArtifact, template } from './config.js';
 
 /** 单引号包裹，安全传给远端 shell */
 const shq = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+
+/**
+ * 把刚打好的产物定格成一份快照。
+ *
+ * 同一个 worktree 上并发部署时，排在后面的那条一出构建锁就会重新打包、覆盖 target/；
+ * 前面那条如果直接读原文件上传，可能拿到写了一半的 jar。所以构建一结束就复制出来，
+ * 上传用副本。（同分支同提交时两条产物内容一致，但「一致」救不了「读到一半」）
+ *
+ * 复制失败退回原路径：宁可接受极小概率的不一致，也不要因此发不了版。
+ */
+function snapshotArtifact(moduleDir, pattern, runId, log) {
+  const hit = findArtifact(moduleDir, pattern);
+  if (!hit) return null;
+  const size = fs.statSync(hit).size;
+  const tmp = path.join(os.tmpdir(), `dpdeck-${runId}${path.extname(hit) || '.jar'}`);
+  try {
+    fs.copyFileSync(hit, tmp);
+    return { file: tmp, source: hit, size };
+  } catch (e) {
+    log?.('build', 'warn', `产物快照失败，改用原文件上传：${e.message}`);
+    return { file: hit, source: hit, size };
+  }
+}
 
 export class DeployEngine {
   constructor({ config, store }) {
@@ -61,14 +85,19 @@ export class DeployEngine {
 
   /**
    * 同一个构建目录串行执行（聚合工程整包构建时，facade/job 并发会互相污染 target/）
+   * 排队没有超时上限：前一条跑多久就等多久，绝不为了「等太久」去中断它。
+   * onWait 在真正需要排队时回调一次，用于在日志里说明「在等什么」。
    */
-  async withBuildLock(key, fn) {
-    const prev = this.buildLocks.get(key) || Promise.resolve();
+  async withBuildLock(key, fn, { onWait } = {}) {
+    const prev = this.buildLocks.get(key);
     let release;
     const gate = new Promise((r) => (release = r));
-    const chain = prev.then(() => gate);
+    const chain = (prev || Promise.resolve()).then(() => gate);
     this.buildLocks.set(key, chain);
-    await prev;
+    if (prev) {
+      onWait?.();
+      await prev;
+    }
     try {
       return await fn();
     } finally {
@@ -157,6 +186,8 @@ export class DeployEngine {
     let profile = null;
     let transport = null;
     let src = null;
+    /** 产物快照：同 worktree 并发时，后面那条会重新打包覆盖 target/，上传必须用定格下来的那份 */
+    let builtArtifact = null;
 
     const log = (phase, level, text) => store.log(run, phase, level, text);
     const onCmdLine = (phase) => (stream, line) => log(phase, stream === 'stderr' ? 'warn' : 'out', stripAnsi(line));
@@ -199,12 +230,20 @@ export class DeployEngine {
         src = { dir: profile.moduleAbs, branch: '工作区', mode: 'direct', commit: '-', worktree: false };
         log('source', 'warn', '代码目录不是 git 仓库，跳过分支检出，直接使用当前目录');
       } else {
-        // 同一个仓库的 worktree 创建/删除串行，避免两条部署同时建/删同一个目录
-        src = await this.withBuildLock(`wt:${profile.workspace}`, async () => {
-          const s = await ensureSource(profile.workspace, profile.branch, { onLine: onCmdLine('source') });
-          if (s.worktree) this.acquireWorktree(s.dir, s.repoRoot);
-          return s;
-        });
+        // 同一个仓库的 worktree 创建/删除串行，避免两条部署同时建/删同一个目录。
+        // inUse：同分支的另一条部署正在用它时，复用而不是当残留删掉。
+        src = await this.withBuildLock(
+          `wt:${profile.workspace}`,
+          async () => {
+            const s = await ensureSource(profile.workspace, profile.branch, {
+              onLine: onCmdLine('source'),
+              inUse: (dir) => this.worktreeUsers.has(dir),
+            });
+            if (s.worktree) this.acquireWorktree(s.dir, s.repoRoot);
+            return s;
+          },
+          { onWait: () => log('source', 'info', '同仓库有另一条部署正在创建/清理 worktree，排队等它完成…') }
+        );
         log('source', 'ok', src.mode === 'worktree'
           ? `已用独立 worktree 检出 ${src.branch} @ ${src.commit}（当前工作区未被切换，发版结束后删除）`
           : `直接使用工作区 ${src.branch} @ ${src.commit}（未建 worktree）`);
@@ -228,7 +267,6 @@ export class DeployEngine {
         DPDECK_BRANCH: src.branch,
         DPDECK_COMMIT: src.commit,
       };
-      const buildStarted = Date.now();
       // 构建命令里的 {branch}/{commit} 用真实检出到的分支重新渲染
       const buildCmd = template(profile.buildCommandRaw || profile.buildCommand, {
         branch: src.branch,
@@ -241,32 +279,58 @@ export class DeployEngine {
       log('build', 'info', `执行: ${buildCmd}`);
       // 同一个工程目录（同一 worktree）同时只允许一个构建：
       // 聚合工程现在整包构建，facade + job 两条关系一起部署时并发写 target/ 会互相踩。
-      const b = await this.withBuildLock(buildCwd, async () => {
-        if (signal.aborted) throw new Error('已取消');
-        return exec('bash', ['-lc', buildCmd], {
-          cwd: buildCwd,
-          env: buildEnv,
-          onLine: onCmdLine('build'),
-          signal,
-        });
-      });
+      // 排队时间不设上限 —— 前一条打包要 3 分钟就等 3 分钟，宁可慢也不能把它中断。
+      let waitedSince = 0;
+      let buildMs = 0; // 只算真正在打包的时间，不含排队
+      const b = await this.withBuildLock(
+        buildCwd,
+        async () => {
+          if (waitedSince) {
+            log('build', 'info', `排到构建了，等了 ${fmtMs(Date.now() - waitedSince)}`);
+            store.phaseProgress(run, 'build', '打包中…');
+          }
+          if (signal.aborted) throw new Error('已取消');
+          const t0 = Date.now();
+          const r = await exec('bash', ['-lc', buildCmd], {
+            cwd: buildCwd,
+            env: buildEnv,
+            onLine: onCmdLine('build'),
+            signal,
+          });
+          buildMs = Date.now() - t0;
+          // 一出锁，排队的部署就会开始重新打包同一个 target/ —— 产物必须当场定格。
+          // 否则这条上传时读到的可能是正在被改写一半的 jar。
+          if (r.code === 0) builtArtifact = snapshotArtifact(moduleDir, profile.artifactPattern, run.id, log);
+          return r;
+        },
+        {
+          onWait: () => {
+            waitedSince = Date.now();
+            log('build', 'info', `同一构建目录还有另一条部署在打包，排队等它完成后再开始（不会中断它）: ${buildCwd}`);
+            store.phaseProgress(run, 'build', '排队中（同一目录还有一条在打包）');
+          },
+        }
+      );
       if (signal.aborted) throw new Error('已取消');
       if (b.code !== 0) {
         const tail = stripAnsi(b.stdout + '\n' + b.stderr).split('\n').filter(Boolean).slice(-15);
         throw new Error(`构建失败（exit ${b.code}）：${tail.slice(-3).join(' | ')}`);
       }
-      const buildMs = Date.now() - buildStarted;
-      log('build', 'ok', `构建完成，用时 ${fmtMs(buildMs)}`);
+      log('build', 'ok', `构建完成，用时 ${fmtMs(buildMs)}${waitedSince ? `（另外排队 ${fmtMs(Date.now() - waitedSince - buildMs)}）` : ''}`);
       store.phaseDone(run, 'build', { detail: fmtMs(buildMs) });
 
       // ---------- 4. 校验产物 ----------
       store.phaseStart(run, 'artifact');
-      const artifact = findArtifact(moduleDir, profile.artifactPattern);
-      if (!artifact) throw new Error(`没有找到构建产物（${profile.module}/${profile.artifactPattern}），请检查 artifact 配置或打包是否跳过`);
-      const size = fs.statSync(artifact).size;
-      const artifactName = path.basename(artifact);
+      if (!builtArtifact) {
+        const found = findArtifact(moduleDir, profile.artifactPattern);
+        if (!found) throw new Error(`没有找到构建产物（${profile.module}/${profile.artifactPattern}），请检查 artifact 配置或打包是否跳过`);
+        builtArtifact = { file: found, source: found, size: fs.statSync(found).size };
+      }
+      const artifact = builtArtifact.file;
+      const size = builtArtifact.size;
+      const artifactName = path.basename(builtArtifact.source);
       run.result.artifactName = artifactName;
-      run.result.artifactPath = artifact;
+      run.result.artifactPath = builtArtifact.source;
       log('artifact', 'ok', `产物 ${artifactName} · ${(size / 1048576).toFixed(2)}MB`);
       store.phaseDone(run, 'artifact', { detail: artifactName });
 
@@ -432,6 +496,14 @@ export class DeployEngine {
     } finally {
       handle.tail?.stop?.();
       this.active.delete(run.id);
+      // 产物快照用完就删（不是原文件才删）
+      if (builtArtifact && builtArtifact.file !== builtArtifact.source) {
+        try {
+          fs.rmSync(builtArtifact.file, { force: true });
+        } catch {
+          /* 删不掉留给系统清 tmp */
+        }
+      }
       // 发版结束就把 worktree 删掉，不做保留
       await this.cleanupWorktree(run, src);
     }

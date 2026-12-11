@@ -128,7 +128,7 @@ meta      workspace / defaults / version
 
 1. **解析**：三张表合成最终配置，生成构建命令，顺手 ping 目标机，失败立刻停。
 2. **检出分支**：分支或提交号一致 → 直接用工作区；不同才在 `data/worktrees/` 建 worktree，**发版结束立刻删**。不在 git 仓库里也能跑（跳过并提示）。
-3. **打包**：仓库根整包，`-pl/-am` 自动剥掉；Gradle 用 `./gradlew bootJar`；也可贴整条自定义命令。同一工程目录串行构建，facade + job 一起发不互踩 `target/`。
+3. **打包**：仓库根整包，`-pl/-am` 自动剥掉；Gradle 用 `./gradlew bootJar`；也可贴整条自定义命令。同一工程目录串行构建，facade + job 一起发不互踩 `target/`；**同模块并发时后面那条会排队等前面打完（不设上限，不会中断它）**，产物打完即定格快照，上传不受后续构建影响。
 4. **校验产物**：按 glob 找最新 jar（排除 `*.sources.jar`）。
 5. **上传**：走系统 `ssh`（天然支持 `~/.ssh/config`、跳板机、密钥），流式上传 + 字节校验 + 进度，覆盖前备份到 `.backup/`。
 6. **启动**：`workDir` 下 `nohup setsid bash -lc "<script> <args>"`，输出进 `logs/boot.out`，注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR` + 你配的变量；脚本写了 `logs/app.pid` 会读回来当 pid。
