@@ -303,7 +303,8 @@ function createRunCard(run) {
   root.dataset.id = run.id;
   const phaseCount = run.phases?.length || 8;
   root.innerHTML = `
-    <div class="rc-head">
+    <div class="rc-head" title="点击收起 / 展开这条进度">
+      <span class="rc-caret">▾</span>
       <span class="pill run rc-status">进行中</span>
       <span class="rc-name">${esc(run.label || run.service)}</span>
       <span class="muted mono" style="font-size:10.5px">${esc(run.service)}</span>
@@ -311,7 +312,6 @@ function createRunCard(run) {
       <span class="rc-id">${esc(run.id)}</span>
       <div class="rc-spacer"></div>
       <span class="rc-dur">0.0s</span>
-      <button class="mini btn-fold" title="收起 / 展开这条进度">收起</button>
       <button class="mini btn-close" title="关闭这条进度（部署照常跑完，可在「历史」页查看详情）">关闭</button>
     </div>
     <div class="rc-phases">${Array.from({ length: phaseCount }, () => '<i class="ph pending"></i>').join('')}</div>
@@ -342,7 +342,8 @@ function createRunCard(run) {
     errors: $('.cb-errors', root),
     phase: $('.lb-phase', root),
     cancel: $('.btn-cancel', root),
-    fold: $('.btn-fold', root),
+    head: $('.rc-head', root),
+    caret: $('.rc-caret', root),
     close: $('.btn-close', root),
     lines: 0,
     snapshotDone: false,
@@ -350,12 +351,17 @@ function createRunCard(run) {
   };
   refs.errors.onchange = () => refs.log.classList.toggle('filter-err', refs.errors.checked);
   refs.cancel.onclick = () => cancelRun(run.id);
-  refs.fold.onclick = () => {
+  // 点卡片头部任意位置即可收起 / 展开；头部里只剩「关闭」一个按钮
+  refs.head.onclick = (e) => {
+    if (e.target.closest('button')) return;
     refs.folded = !refs.folded;
     refs.root.classList.toggle('folded', refs.folded);
-    refs.fold.textContent = refs.folded ? '展开' : '收起';
+    refs.caret.textContent = refs.folded ? '▸' : '▾';
   };
-  refs.close.onclick = () => closeRun(run.id);
+  refs.close.onclick = (e) => {
+    e.stopPropagation();
+    closeRun(run.id);
+  };
 
   const card = { run, refs };
   S.cardMap.set(run.id, card);

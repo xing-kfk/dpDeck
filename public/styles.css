@@ -461,7 +461,12 @@ body {
   background: var(--panel-2);
   border-bottom: 1px solid var(--line-soft);
   flex-wrap: wrap;
+  cursor: pointer; /* 点头部任意位置收起 / 展开 */
+  user-select: none;
 }
+.rc-head:hover { background: var(--panel-3, rgba(255, 255, 255, 0.03)); }
+.rc-caret { width: 10px; font-size: 10px; color: var(--muted-2); flex-shrink: 0; }
+.rc-head .btn-close { cursor: pointer; }
 .rc-id {
   font-family: var(--mono);
   font-size: 10.5px;
