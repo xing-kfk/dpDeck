@@ -92,15 +92,6 @@ body {
 .ver { color: var(--muted-2); font-size: 11px; font-family: var(--mono); }
 
 .ws { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.ws-path {
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: var(--muted);
-  max-width: 320px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 .chip {
   display: inline-flex;
@@ -731,7 +722,6 @@ body {
 /* 窄屏 */
 @media (max-width: 1180px) {
   .layout { grid-template-columns: 240px minmax(0, 1fr); }
-  .ws-path { max-width: 180px; }
 }
 @media (max-width: 860px) {
   .layout { grid-template-columns: 1fr; }

@@ -1,5 +1,5 @@
 /* 壳层：路由、启动、全局刷新 */
-import { $, $$, api, esc, toast, shortPath } from './core.js';
+import { $, $$, api, esc, toast } from './core.js';
 import { S, refresh } from './state.js';
 import { renderDeployPage, bindDeployPage, tickDurations, restoreRuns } from './deploy.js';
 import * as pages from './pages.js';
@@ -84,8 +84,6 @@ function renderTop() {
   const c = S.config;
   if (!c) return;
   $('#ver').textContent = `v${S.version}`;
-  $('#wsPath').textContent = shortPath(c.workspace);
-  $('#wsPath').title = c.workspace;
   const chip = $('#cfgChip');
   const stats = c.stats || {};
   chip.className = `chip ${c.error ? 'dirty' : ''}`;
