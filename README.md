@@ -353,7 +353,6 @@ mcp/tools.js           工具定义（Web 与 MCP 共用）
 scripts/gen-demo.mjs   生成演示环境到 data/demo/（git 忽略，可 DPDECK_DEMO_DIR 改位置）
 scripts/smoke.mjs      秒级接口冒烟
 test/                  e2e + MCP 自测
-examples/              真实场景配置示例（dpdeck.example.json）
 README.md              使用说明（本文件）
 CHANGELOG.md           版本记录
 ```
