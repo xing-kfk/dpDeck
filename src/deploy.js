@@ -188,6 +188,8 @@ export class DeployEngine {
     let src = null;
     /** 产物快照：同 worktree 并发时，后面那条会重新打包覆盖 target/，上传必须用定格下来的那份 */
     let builtArtifact = null;
+    // output 型日志源的 pidfile（finally 里要按它收掉脚本侧的 tail）
+    let logStreamPidFile = null;
 
     const log = (phase, level, text) => store.log(run, phase, level, text);
     const onCmdLine = (phase) => (stream, line) => log(phase, stream === 'stderr' ? 'warn' : 'out', stripAnsi(line));
@@ -400,7 +402,12 @@ export class DeployEngine {
       store.phaseStart(run, 'start');
       const command = profile.startCommand || [profile.script, profile.scriptArgs].filter(Boolean).join(' ').trim();
       const workDir = profile.workDir || remoteDir;
-      const bootLog = path.posix.join(remoteDir, 'logs', 'boot.out');
+      // 启动输出/pid 都按「模块名」落盘：同一个 remoteDir 下可能同时部署好几个模块，
+      // 共用 logs/boot.out 会互相串台（A 的启动日志里冒出 B 的日志、还互相清空）。
+      const svc = String(profile.service || 'app').replace(/[^\w.@-]+/g, '-').replace(/^-+|-+$/g, '') || 'app';
+      const bootLog = path.posix.join(remoteDir, 'logs', `dpdeck-${svc}.out`);
+      const launcherPidFile = path.posix.join(remoteDir, 'logs', `dpdeck-${svc}.launcher.pid`);
+      logStreamPidFile = launcherPidFile;
       const startEnv = {
         ...(profile.variables || {}),
         DPDECK_SERVICE: profile.service,
@@ -414,7 +421,7 @@ export class DeployEngine {
       };
       // 日志来源：
       //   file   —— 跟踪应用自己的日志文件（应用自己写文件，如 logs/app.log）
-      //   output —— 跟踪启动命令自己的输出（脚本 restart/log 那种，输出进 boot.out）
+      //   output —— 跟踪启动命令自己的输出（脚本 restart/log 那种，输出进 dpdeck-<服务>.out）
       const logSource = profile.log.source === 'output' ? 'output' : 'file';
       const logPath =
         logSource === 'output'
@@ -424,6 +431,10 @@ export class DeployEngine {
             : path.posix.join(remoteDir, profile.log.path);
 
       if (logSource === 'output') {
+        // 上一个日志流还挂着的话先收掉：脚本的 log 模式是个常驻 tail，
+        // 不收掉就每部署一次多一个写手（日志按份数重复），换服务还会串台。
+        const stopped = await transport.stopLogStream(launcherPidFile, { signal }).catch(() => false);
+        if (stopped) log('start', 'info', `已关闭上一次的日志流（${path.posix.basename(launcherPidFile)}）`);
         await transport.run(
           `mkdir -p ${shq(path.posix.dirname(bootLog))} && : > ${shq(bootLog)} 2>/dev/null || true`,
           { signal }
@@ -440,6 +451,7 @@ export class DeployEngine {
         env: startEnv,
         signal,
         bootLog,
+        pidFile: launcherPidFile,
       });
       // 启动脚本若写了 logs/app.pid，优先用它（比 $! 更准）
       const pidFromFile = await transport.readPidFile(path.posix.join(remoteDir, 'logs', 'app.pid'));

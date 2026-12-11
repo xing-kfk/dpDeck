@@ -131,11 +131,11 @@ meta      workspace / defaults / version
 3. **打包**：仓库根整包，`-pl/-am` 自动剥掉；Gradle 用 `./gradlew bootJar`；也可贴整条自定义命令。同一工程目录串行构建，facade + job 一起发不互踩 `target/`；**同模块并发时后面那条会排队等前面打完（不设上限，不会中断它）**，产物打完即定格快照，上传不受后续构建影响。
 4. **校验产物**：按 glob 找最新 jar（排除 `*.sources.jar`）。
 5. **上传**：走系统 `ssh`（天然支持 `~/.ssh/config`、跳板机、密钥），流式上传 + 字节校验 + 进度，覆盖前备份到 `.backup/`。
-6. **启动**：`workDir` 下 `nohup setsid bash -lc "<script> <args>"`，输出进 `logs/boot.out`，注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR` + 你配的变量；脚本写了 `logs/app.pid` 会读回来当 pid。
-7. **日志看护**：先把旧日志归档成 `app.log.<时间戳>`（否则会读到上次的 `Started ...` 误判成功），再 `tail -F`：命中 `failure` 立即失败 / 命中 `success` 观察 `graceSec` 后**关流**写结论；进程提前退出由 5s 存活探测抓出并回捞 60 行日志。
+6. **启动**：`workDir` 下 `nohup setsid bash -lc "<script> <args>"`，输出进 `logs/dpdeck-<模块名>.out`（按模块分开，同目录多模块部署不互相覆盖），注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR` + 你配的变量；脚本写了 `logs/app.pid` 会读回来当 pid。
+7. **日志看护**：先把旧日志归档成 `app.log.<时间戳>`（否则会读到上次的 `Started ...` 误判成功），再 `tail -F`：命中 `failure` 立即失败 / 命中 `success` 观察 `graceSec` 后**关流**写结论；进程提前退出由 5s 存活探测抓出并回捞 60 行日志。`output` 型结束时会把脚本里那个常驻 `tail -f` 一起收掉，不留多余写手。
 
 失败时 `run.error` 是一句「为什么失败」的结论，AI 拿到的就是它。
-日志两种来源：`file`（默认，跟应用自己写的日志文件）、`output`（跟启动命令输出，适合 `xxx.sh restart log` 这类把日志吐到终端的脚本）。
+日志两种来源：`file`（默认，跟应用自己写的日志文件）、`output`（跟启动命令输出，适合 `xxx.sh restart log` 这类把日志吐到终端的脚本；写 `logs/dpdeck-<模块名>.out`，每个模块一个文件）。
 
 ---
 

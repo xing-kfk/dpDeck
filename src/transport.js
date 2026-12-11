@@ -214,26 +214,55 @@ export class Transport {
   }
 
   /** 后台启动脚本（彻底脱离会话），返回 pid */
-  async start(remoteDir, command, { env = {}, signal, bootLog } = {}) {
+  async start(remoteDir, command, { env = {}, signal, bootLog, pidFile } = {}) {
     const envPairs = Object.entries(env)
       .filter(([, v]) => v !== undefined && v !== null && v !== '')
       .map(([k, v]) => `${k}=${shq(String(v))}`)
       .join(' ');
 
     const outFile = bootLog || '/dev/null';
-    const pidFile = `${remoteDir}/logs/launcher.pid`;
+    // pidfile 也按服务分开：同目录多模块部署时不能互相覆盖
+    const pidPath = pidFile || `${remoteDir}/logs/launcher.pid`;
     // macOS 本地没有 setsid；远程 Linux 用 setsid 彻底脱离 SSH 会话
     const detach = this.isLocal ? '' : 'setsid ';
     // 关键：把后台任务的三个 fd 全部重定向走，父 shell 立刻退出，
     // 否则子进程会一直占着调用方的 stdout 管道，导致调用方（node/CLI）挂住。
     const line =
       `cd ${q(remoteDir)} && mkdir -p $(dirname ${q(outFile)}) && ` +
-      `mkdir -p $(dirname ${q(pidFile)}) && ` +
-      `( ${envPairs} nohup ${detach}bash -lc ${q(command)} >> ${q(outFile)} 2>&1 < /dev/null & echo $! > ${q(pidFile)} ) > /dev/null 2>&1; ` +
-      `cat ${q(pidFile)} 2>/dev/null`;
+      `mkdir -p $(dirname ${q(pidPath)}) && ` +
+      `( ${envPairs} nohup ${detach}bash -lc ${q(command)} >> ${q(outFile)} 2>&1 < /dev/null & echo $! > ${q(pidPath)} ) > /dev/null 2>&1; ` +
+      `cat ${q(pidPath)} 2>/dev/null`;
 
     const r = this.isLocal ? await exec('bash', ['-lc', line], { signal }) : await this.run(line, { signal });
     return { pid: parsePid(r.stdout), raw: stripAnsi(r.stdout) };
+  }
+
+  /**
+   * 收掉上一次这个服务留下的「日志流」。
+   *
+   * 启动脚本带 `log` 参数时，脚本内部是 `tail -f 应用日志`，会一直挂着把我们重定向的
+   * dpdeck-<服务>.out 当写口。不收掉的话，每部署一次就多一个写手，同一条日志会被写进去
+   * N 份；换服务部署时还会互相串台。
+   *
+   * 只杀 launcher 子树里 `tail -f` 那些进程就够：tail 一死，脚本里的 watch_log 自然返回、
+   * 脚本退出、launcher 也跟着退出，应用（java）不受影响。
+   */
+  async stopLogStream(pidFile, { signal } = {}) {
+    const pid = await this.readPidFile(pidFile);
+    if (!pid) return false;
+    const script =
+      // 找出 root 的所有后代，命中 `tail -f` 的杀掉
+      `ps -eo pid,ppid,args 2>/dev/null | awk -v root=${Number(pid)} ` +
+      `'NR>0{p[NR]=$1;pp[NR]=$2;a[NR]=$0} END{d[root]=1; for(k=0;k<8;k++) for(i in p) if(d[pp[i]]) d[p[i]]=1; ` +
+      `for(i in p) if(p[i] ~ /^[0-9]+$/ && d[p[i]] && a[i] ~ /tail -f/) print p[i]}' ` +
+      `| while read -r p; do kill "$p" 2>/dev/null; done; ` +
+      `kill ${Number(pid)} 2>/dev/null; true`;
+    try {
+      await this.run(script, { signal });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** 读取启动脚本自己写下的 pidfile（比 $! 更准） */
