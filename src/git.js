@@ -24,7 +24,8 @@ export function worktreeRoot() {
   const env = process.env.DPDECK_WORKTREE_ROOT;
   if (env) return path.resolve(env);
   if (overrideRoot) return overrideRoot;
-  return path.join(path.dirname(PROJECT_ROOT), 'dpdeck-worktrees');
+  // 没人显式设置时也落回项目数据目录，不再往项目同级建目录
+  return path.join(PROJECT_ROOT, 'data', 'worktrees');
 }
 
 /** 仓库根 → 唯一子目录名（仓库名 + 路径哈希，避免同名仓库撞车） */

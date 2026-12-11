@@ -16,6 +16,8 @@
   - 旧密钥 `~/.dpdeck/secret.key` 会在首次启动时**自动复制**进 `data/`，已有密文继续能解
   - `server.json` 改为按数据目录存放，多实例（7788 / 7789）不再互相覆盖，MCP 能找到对应实例
 - 演示环境 `gen-demo` 产物从 `demo/` 移到 `data/demo/`，`npm run demo` 改用 `--data-dir data/demo`；`demo/` 目录已删除
+- worktree 的默认落点也从「项目同级 `dpdeck-worktrees/`」改为 `<data>/worktrees/`，没显式设置时不会再往项目外建目录
+- 旧位置已清空：`~/.dpdeck/`（secret.key / state / server.json）、项目同级 `dpdeck-worktrees/`，原内容整体搬到 `data/backup/legacy-*`，确认无误后可删
 
 ### 计划中
 
