@@ -282,7 +282,9 @@ export async function scanCode() {
   let root = '';
   const justImported = new Set(); // 本次会话里刚导入的（服务端标记要等下次扫描才更新）
 
-  const pendingOf = () => mods.filter((m) => !m.imported && !justImported.has(m.path));
+  let onlyBoot = true; // 默认只看可部署的（spring-boot 可执行 jar），库/中间模块折叠起来
+  const isPending = (m) => !m.imported && !justImported.has(m.path);
+  const visibleOf = () => (onlyBoot ? mods.filter((m) => m.springBoot) : mods);
 
   const imp = async (list, btn) => {
     if (!list.length) return;
@@ -314,21 +316,43 @@ export async function scanCode() {
   };
 
   const paintResult = () => {
-    const pending = pendingOf();
+    const visible = visibleOf();
+    const pending = visible.filter(isPending);
+    const bootCount = mods.filter((m) => m.springBoot).length;
+    const hidden = mods.length - visible.length;
     res.innerHTML = `<div class="row">
-        <span class="muted">在 ${esc(shortPath(root))} 找到 ${mods.length} 个模块${
-          pending.length ? `，${pending.length} 个可导入` : '（都已导入）'
+        <span class="muted">在 ${esc(shortPath(root))} 找到 ${mods.length} 个模块（可部署 ${bootCount} 个）${
+          visible.length && !pending.length ? ' · 都已导入' : ''
         }</span>
+        <label class="scan-toggle" title="只看打了 spring-boot 可执行 jar 的模块；库/中间模块一般不用部署">
+          <input type="checkbox" id="scanOnlyBoot" ${onlyBoot ? 'checked' : ''} /> 只看可部署
+        </label>
         ${pending.length ? `<button class="btn primary sm" id="impAll">导入 ${pending.length} 个</button>` : ''}
       </div>
-      <div class="scan-list">${mods
-        .map((m) => {
-          const done = m.imported || justImported.has(m.path);
-          return `<span class="scan-item ${done ? 'imported' : ''}" data-path="${esc(m.path)}">${esc(
-            m.rel || m.artifactId
-          )}${done ? ' · 已存在' : ''}</span>`;
-        })
-        .join('')}</div>`;
+      ${
+        visible.length
+          ? `<div class="scan-list">${visible
+              .map((m) => {
+                const done = !isPending(m);
+                const bootTag = !onlyBoot && m.springBoot ? ' <span class="badge ok">boot</span>' : '';
+                return `<span class="scan-item ${done ? 'imported' : ''}" data-path="${esc(m.path)}">${esc(
+                  m.rel || m.artifactId
+                )}${done ? ' · 已存在' : ''}${bootTag}</span>`;
+              })
+              .join('')}</div>`
+          : `<span class="msg muted">${
+              onlyBoot ? '这里没有 spring-boot 可部署模块，取消勾选看看全部模块' : '没有模块'
+            }</span>`
+      }
+      ${hidden > 0 ? `<span class="msg muted">已隐藏 ${hidden} 个库/中间模块，取消勾选可显示</span>` : ''}`;
+
+    const toggle = $('#scanOnlyBoot', res);
+    if (toggle) {
+      toggle.onchange = () => {
+        onlyBoot = toggle.checked;
+        paintResult();
+      };
+    }
     const all = $('#impAll', res);
     if (all) all.onclick = () => imp(pending, all);
     $$('.scan-item:not(.imported)', res).forEach((chip) => {

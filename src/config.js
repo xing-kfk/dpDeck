@@ -65,52 +65,184 @@ export function readPom(file) {
   }
 }
 
-/** 扫描目录下所有可部署模块（Maven jar / Gradle） */
-export function scanModules(root, { maxDepth = 6 } = {}) {
-  if (!fs.existsSync(root)) return { modules: [], error: `目录不存在: ${root}`, root, gitRoot: null };
-  const found = [];
-  const gitRoot = findGitRoot(root);
-  const walk = (dir, depth) => {
-    if (depth > maxDepth || found.length > 300) return;
-    let ents = [];
+/** pom 里声明的 <module>（含 profile 里的 <modules> 块），按声明顺序返回 */
+function readMavenModuleDecls(pomFile) {
+  try {
+    const t = fs.readFileSync(pomFile, 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+    const out = [];
+    for (const block of t.matchAll(/<modules>([\s\S]*?)<\/modules>/g)) {
+      for (const m of block[1].matchAll(/<module>\s*([^<\s][^<]*?)\s*<\/module>/g)) out.push(m[1].trim());
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** gradle settings 里 include 的子工程 → 相对目录（":a:b" → "a/b"） */
+function readGradleIncludeDirs(dir) {
+  for (const f of ['settings.gradle', 'settings.gradle.kts']) {
+    const p = path.join(dir, f);
+    if (!fs.existsSync(p)) continue;
     try {
-      ents = fs.readdirSync(dir, { withFileTypes: true });
+      const t = fs.readFileSync(p, 'utf8');
+      const out = [];
+      for (const m of t.matchAll(/include\s*\(?\s*([^\n)]+)/g)) {
+        for (const piece of m[1].split(',')) {
+          const name = piece.replace(/["'\s]/g, '');
+          if (name.startsWith(':')) out.push(name.slice(1).split(':').join(path.sep));
+        }
+      }
+      return out;
     } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+const PROJECT_MARKERS = ['pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'];
+const SCAN_SKIP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'target',
+  'build',
+  '.idea',
+  'out',
+  '.gradle',
+  '.mvn',
+  '.dpdeck',
+  'dist',
+  '.next',
+  'src',
+]);
+
+/**
+ * 扫描目录下的可部署模块 —— 只认「工程自己声明的子模块」。
+ *
+ * 聚合工程（packaging=pom）按 <modules> 递归展开（含 ../ 这种跨目录声明）；
+ * 磁盘上没被声明的目录一律不算，所以 agent/skills 下的 references 模板、.dpdeck/worktrees
+ * 这类东西不会再混进来。选中的目录本身不是工程时（比如放了一堆仓库的目录），
+ * 逐层往下找到工程根就停，不往工程里乱走。
+ */
+export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
+  const rootAbs = path.resolve(root);
+  if (!fs.existsSync(rootAbs)) {
+    return { modules: [], error: `目录不存在: ${rootAbs}`, root: rootAbs, gitRoot: null, projects: [], missing: [] };
+  }
+  const gitRoot = findGitRoot(rootAbs);
+  const found = [];
+  const seenModules = new Set();
+  const seenProjects = new Set();
+  const projects = [];
+  const missing = [];
+
+  const relOf = (abs) => {
+    const r = path.relative(rootAbs, abs);
+    return r && r !== '.' ? r : '';
+  };
+
+  const addModule = (abs, info, packaging) => {
+    if (seenModules.has(abs) || found.length >= maxModules) return;
+    seenModules.add(abs);
+    found.push({
+      path: abs,
+      rel: relOf(abs),
+      artifactId: info.artifactId,
+      name: info.name || info.artifactId,
+      packaging,
+      springBoot: !!info.springBoot,
+    });
+  };
+
+  /** 展开一个工程根：跟着声明走，不再扫描未声明的目录 */
+  const expand = (dir, depth) => {
+    const abs = path.resolve(dir);
+    if (depth > 16 || found.length >= maxModules || seenProjects.has(abs)) return;
+    seenProjects.add(abs);
+
+    const pomFile = path.join(abs, 'pom.xml');
+    if (fs.existsSync(pomFile)) {
+      const decls = readMavenModuleDecls(pomFile);
+      if (decls.length) {
+        for (const decl of decls) {
+          const sub = path.resolve(abs, decl.replace(/[\\/]?pom\.xml$/i, ''));
+          if (!fs.existsSync(path.join(sub, 'pom.xml'))) {
+            missing.push(relOf(sub) || sub);
+            continue;
+          }
+          expand(sub, depth + 1);
+        }
+        return;
+      }
+      const info = readPom(pomFile);
+      if (info && info.artifactId && info.packaging !== 'pom') {
+        addModule(abs, info, 'maven');
+        return;
+      }
+      // packaging=pom 却没声明任何 <module>：只能退回按目录找子工程，否则什么都扫不到
+      walkChildren(abs, 0);
       return;
     }
-    const pom = ents.find((e) => e.isFile() && e.name === 'pom.xml');
-    if (pom) {
-      const info = readPom(path.join(dir, 'pom.xml'));
-      if (info && info.packaging !== 'pom') {
-        found.push({
-          path: dir,
-          rel: gitRoot ? path.relative(gitRoot, dir) : path.relative(root, dir),
-          artifactId: info.artifactId,
-          name: info.name || info.artifactId,
-          packaging: 'maven',
-          springBoot: info.springBoot,
-        });
+
+    const includes = readGradleIncludeDirs(abs);
+    if (includes.length) {
+      for (const rel of includes) {
+        const sub = path.join(abs, rel);
+        if (!fs.existsSync(sub)) {
+          missing.push(relOf(sub) || sub);
+          continue;
+        }
+        addModule(sub, { artifactId: path.basename(sub), name: path.basename(sub), springBoot: true }, 'gradle');
       }
+      return;
     }
-    const gradle = ents.find((e) => e.isFile() && (e.name === 'build.gradle' || e.name === 'build.gradle.kts'));
-    if (gradle) {
-      found.push({
-        path: dir,
-        rel: gitRoot ? path.relative(gitRoot, dir) : path.relative(root, dir),
-        artifactId: path.basename(dir),
-        name: path.basename(dir),
-        packaging: 'gradle',
-        springBoot: true,
-      });
-    }
-    for (const e of ents) {
-      if (!e.isDirectory()) continue;
-      if (['node_modules', '.git', 'target', 'build', '.idea', 'out', '.gradle', '.mvn', '.dpdeck', 'src'].includes(e.name)) continue;
-      walk(path.join(dir, e.name), depth + 1);
+    if (fs.existsSync(path.join(abs, 'build.gradle')) || fs.existsSync(path.join(abs, 'build.gradle.kts'))) {
+      addModule(abs, { artifactId: path.basename(abs), name: path.basename(abs), springBoot: true }, 'gradle');
     }
   };
-  walk(root, 0);
-  return { modules: found, error: null, root, gitRoot };
+
+  const readEnts = (dir) => {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+  };
+  const hasMarker = (ents) => ents.some((e) => e.isFile() && PROJECT_MARKERS.includes(e.name));
+
+  /** 找工程根：这一层有 pom/settings 就当工程根，不再往下走 */
+  const findProjects = (dir, depth) => {
+    if (depth > maxDepth || found.length >= maxModules) return;
+    const ents = readEnts(dir);
+    if (hasMarker(ents)) {
+      projects.push(path.resolve(dir));
+      expand(dir, 0);
+      return;
+    }
+    for (const e of ents) {
+      if (!e.isDirectory() || SCAN_SKIP_DIRS.has(e.name)) continue;
+      findProjects(path.join(dir, e.name), depth + 1);
+    }
+  };
+
+  /** 只看子目录（不把当前目录当工程），给「没声明 modules 的聚合工程」兜底用 */
+  const walkChildren = (dir, depth) => {
+    if (depth > maxDepth || found.length >= maxModules) return;
+    for (const e of readEnts(dir)) {
+      if (!e.isDirectory() || SCAN_SKIP_DIRS.has(e.name)) continue;
+      const sub = path.join(dir, e.name);
+      if (hasMarker(readEnts(sub))) {
+        projects.push(path.resolve(sub));
+        expand(sub, 0);
+      } else {
+        walkChildren(sub, depth + 1);
+      }
+    }
+  };
+
+  findProjects(rootAbs, 0);
+  return { modules: found, error: null, root: rootAbs, gitRoot, projects, missing };
 }
 
 /**
