@@ -139,7 +139,9 @@ async function main() {
   if (args.workspace) config.data.workspace = args.workspace;
 
   setWorktreeRoot(layout.worktreeDir);
-  const runs = new RunStore({ stateDir: layout.historyDir });
+  // 历史只留最近 N 天（默认 7）；DPDECK_HISTORY_DAYS=0 表示不清理
+  const retentionDays = Number(process.env.DPDECK_HISTORY_DAYS ?? 7);
+  const runs = new RunStore({ stateDir: layout.historyDir, retentionDays });
   const engine = new DeployEngine({ config, store: runs });
 
   const server = createServer({ config, store: runs, engine });
@@ -168,7 +170,7 @@ async function main() {
   ────────────────────────────────────────────
   数据目录   ${dataDir}
     ├ db       ${path.relative(dataDir, config.dbFile)}${config.seededFrom ? `  （已从 ${path.basename(config.seededFrom)} 导入种子）` : ''}
-    ├ history  ${path.relative(dataDir, layout.historyDir)}/
+    ├ history  ${path.relative(dataDir, layout.historyDir)}/${runs.retentionDays ? `  （只保留最近 ${runs.retentionDays} 天）` : '  （不清理）'}
     ├ worktree ${path.relative(dataDir, layout.worktreeDir)}/
     └ secret   ${path.relative(dataDir, layout.secretFile)}
   代码根目录 ${config.data.workspace}${fs.existsSync(config.data.workspace) ? '' : '  ⚠ 目录不存在'}

@@ -7,6 +7,12 @@
 
 ## Unreleased
 
+### 新增
+
+- **部署历史只保留最近 7 天**：`history.jsonl` 摘要与 `runs/` 存档按时间自动清理，服务启动时清一次、部署结束时再清（10 分钟节流）
+  - 天数可用 `DPDECK_HISTORY_DAYS` 调整，设 `0` 关闭；历史页会显示当前保留天数
+  - 摘要行重写用「临时文件 + rename」，中途失败不会写坏原文件；时间解析不出来的记录一律保留
+
 ### 修改
 
 - **运行时数据统一到 `data/`**：数据库、配置快照、部署历史、密钥、worktree、`server.json`、MCP 日志全部收进 `<当前目录>/data/`（可用 `--data-dir` 或 `DPDECK_DATA_DIR` 改），不再散落在项目 `.dpdeck/`、`~/.dpdeck/state/<repo>/`、项目同级 `dpdeck-worktrees/` 三处

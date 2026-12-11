@@ -393,7 +393,10 @@ export function createApi({ config, store, engine }) {
       }
 
       if (root === 'history') {
-        return json(res, 200, { history: store.recentHistory(Number(searchParams.get('limit') || 40)) }), true;
+        return json(res, 200, {
+          history: store.recentHistory(Number(searchParams.get('limit') || 40)),
+          retentionDays: store.retentionDays,
+        }), true;
       }
 
       return json(res, 404, { error: `未知接口 ${pathname}` }), true;

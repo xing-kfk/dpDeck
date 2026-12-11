@@ -51,8 +51,8 @@ npm test            # 全量：部署链路 + 启动失败识别 + worktree + MC
 data/
   db/dpdeck.db            配置库（servers / modules / targets / meta）
   config/dpdeck.json      配置快照：导出的落点，也是库为空时的种子
-  history/history.jsonl   部署历史摘要，一行一次
-  history/runs/<id>.json  部署详情存档（含日志）
+  history/history.jsonl   部署历史摘要，一行一次（只保留最近 7 天）
+  history/runs/<id>.json  部署详情存档（含日志，同样只留 7 天）
   server.json             进程 url/port/pid（MCP 靠它找服务；按数据目录各一份，多实例不覆盖）
   secret.key              密码加密密钥（0600）
   worktrees/<仓库>-<hash>/<分支>  按分支打包的临时检出，用完就删
@@ -60,6 +60,8 @@ data/
 ```
 
 **删掉 `data/` = 彻底重来**（配置、密码、历史全没，重启自动重建空库）。
+
+历史按保留期自动清理：服务启动时清一次，之后每次部署结束再清（10 分钟内不重复扫）。默认保留 **7 天**，用 `DPDECK_HISTORY_DAYS=30` 改天数，`=0` 关闭清理。
 
 `--config` 三种写法：不给 → `<data>/db/dpdeck.db`；给 `.db/.sqlite/.sqlite3` → 就是库文件，历史仍写 `<data>/history`；给 `.json` → 当 v2 种子，库落 `<data>/db/<同名>.db`。其它后缀报错，**只认 v2 JSON**（v1 的 YAML 已删）。
 

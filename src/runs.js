@@ -15,10 +15,23 @@ export const PHASES = [
 
 export const TERMINAL = new Set(['success', 'failed', 'timeout', 'canceled', 'skipped']);
 
+/** 一条历史/存档的时间戳（毫秒）：优先结束时间，其次创建 / 更新时间；解析不出来返回 0 */
+function timeOf(rec) {
+  if (!rec || typeof rec !== 'object') return 0;
+  for (const k of ['finishedAt', 'createdAt', 'updatedAt', 'archivedAt']) {
+    const t = Date.parse(rec[k] || '');
+    if (Number.isFinite(t)) return t;
+  }
+  return 0;
+}
+
 export class RunStore {
-  constructor({ stateDir, maxRuns = 300, maxLogLines = 8000 } = {}) {
+  constructor({ stateDir, maxRuns = 300, maxLogLines = 8000, retentionDays = 7 } = {}) {
     this.maxRuns = maxRuns;
     this.maxLogLines = maxLogLines;
+    /** 历史保留天数：只留最近 N 天的记录与存档；<=0 表示不限制 */
+    this.retentionDays = Number(retentionDays) > 0 ? Number(retentionDays) : 0;
+    this.lastPruneAt = 0;
     this.runs = new Map();
     this.order = [];
     this.subs = new Map();
@@ -27,6 +40,8 @@ export class RunStore {
     this.archiveDir = stateDir ? path.join(stateDir, 'runs') : null;
     if (this.stateDir) fs.mkdirSync(this.stateDir, { recursive: true });
     this.sweepStaleArchives();
+    // 启动时清一次；之后每次部署结束再清（内部 10 分钟节流）
+    this.pruneHistory({ force: true });
   }
 
   create(meta) {
@@ -149,6 +164,7 @@ export class RunStore {
     this.emit(run.id, { type: 'run', run: this.public(run) });
     this.persist(run);
     this.refreshArchive(run);
+    this.pruneHistory();
   }
 
   persist(run) {
@@ -182,18 +198,110 @@ export class RunStore {
 
   recentHistory(limit = 40) {
     if (!this.historyFile || !fs.existsSync(this.historyFile)) return [];
+    const cutoff = this.cutoffTime();
     try {
       const lines = fs.readFileSync(this.historyFile, 'utf8').trim().split('\n').filter(Boolean);
-      return lines.slice(-limit).reverse().map((l) => {
-        try {
-          return JSON.parse(l);
-        } catch {
-          return null;
-        }
-      }).filter(Boolean);
+      return lines
+        .slice(-limit)
+        .reverse()
+        .map((l) => {
+          try {
+            return JSON.parse(l);
+          } catch {
+            return null;
+          }
+        })
+        // 兜底过滤：清理没跑成功（比如文件只读）时，页面上也别显示过期记录
+        .filter((rec) => rec && (!cutoff || timeOf(rec) >= cutoff));
     } catch {
       return [];
     }
+  }
+
+  /* ==================== 保留期清理 ==================== */
+
+  /** 早于这个时间点的历史算过期；0 表示不启用保留期 */
+  cutoffTime() {
+    return this.retentionDays ? Date.now() - this.retentionDays * 86400_000 : 0;
+  }
+
+  /**
+   * 清掉超过保留期的历史：history.jsonl 的摘要行 + runs/ 下的存档文件。
+   *
+   * - 只按时间判断，跑没跑完都一视同仁（jsonl 只在结束时写，出现非终态是异常脏数据）。
+   *   仍在内存里跑的 run 对应的存档一律保留。
+   * - 摘要行用「临时文件 + rename」重写，中途失败不会把原文件写坏。
+   * - 默认 10 分钟节流，避免每次部署结束都扫一遍文件；启动时 force 一次。
+   * @returns {{removed:number, removedArchives:number}}
+   */
+  pruneHistory({ force = false } = {}) {
+    const cutoff = this.cutoffTime();
+    if (!cutoff) return { removed: 0, removedArchives: 0 };
+    const now = Date.now();
+    if (!force && now - this.lastPruneAt < 10 * 60 * 1000) return { removed: 0, removedArchives: 0 };
+    this.lastPruneAt = now;
+
+    let removed = 0;
+    let removedArchives = 0;
+
+    // 1) 摘要行：重写剩下的
+    if (this.historyFile && fs.existsSync(this.historyFile)) {
+      try {
+        const keep = [];
+        for (const line of fs.readFileSync(this.historyFile, 'utf8').split('\n')) {
+          if (!line.trim()) continue;
+          let rec;
+          try {
+            rec = JSON.parse(line);
+          } catch {
+            continue; // 坏行（写入时被打断之类）直接丢弃
+          }
+          const t = timeOf(rec);
+          // 时间解析不出来的保留，宁可多留也不误删
+          if (!t || t >= cutoff) keep.push(line);
+          else removed++;
+        }
+        if (removed) {
+          const tmp = `${this.historyFile}.tmp`;
+          fs.writeFileSync(tmp, keep.length ? `${keep.join('\n')}\n` : '');
+          fs.renameSync(tmp, this.historyFile);
+        }
+      } catch {
+        /* 清理失败不影响部署，下次再试 */
+      }
+    }
+
+    // 2) 存档文件
+    if (this.archiveDir && fs.existsSync(this.archiveDir)) {
+      for (const f of fs.readdirSync(this.archiveDir)) {
+        if (!f.endsWith('.json')) continue;
+        const id = f.slice(0, -5);
+        if (this.runs.has(id)) continue; // 还在跑的不动
+        const file = path.join(this.archiveDir, f);
+        let t = 0;
+        try {
+          t = timeOf(JSON.parse(fs.readFileSync(file, 'utf8')));
+        } catch {
+          /* 坏文件按 mtime 判断 */
+        }
+        if (!t) {
+          try {
+            t = fs.statSync(file).mtimeMs;
+          } catch {
+            t = 0;
+          }
+        }
+        if (!t || t >= cutoff) continue;
+        try {
+          fs.rmSync(file, { force: true });
+          removedArchives++;
+        } catch {
+          /* 删不掉就留着 */
+        }
+      }
+    }
+
+    return { removed, removedArchives };
   }
 
   /* ==================== 关闭后的存档 ==================== */
@@ -355,11 +463,14 @@ export class RunStore {
   /** 存档列表（不含日志），按创建时间倒序；仍在跑的用内存里的实时状态盖一层 */
   listArchived(limit = 80) {
     if (!this.archiveDir || !fs.existsSync(this.archiveDir)) return [];
+    const cutoff = this.cutoffTime();
     const out = [];
     for (const f of fs.readdirSync(this.archiveDir)) {
       if (!f.endsWith('.json')) continue;
       try {
         const rec = JSON.parse(fs.readFileSync(path.join(this.archiveDir, f), 'utf8'));
+        const t = timeOf(rec);
+        if (cutoff && t && t < cutoff) continue; // 过期存档（清理没跑成功时的兜底）
         const { log, ...rest } = rec;
         out.push(this.overlayLive(rest));
       } catch {

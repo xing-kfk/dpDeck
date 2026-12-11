@@ -765,11 +765,19 @@ let historyTimer = null;
 export async function renderHistoryPage() {
   const tbody = $('#historyTable tbody');
   try {
-    const [{ history }, { archived }] = await Promise.all([
+    const [{ history, retentionDays }, { archived }] = await Promise.all([
       api('/api/history?limit=80'),
       api('/api/runs/archived?limit=80').catch(() => ({ archived: [] })),
     ]);
     S.history = history;
+
+    const sub = $('#historySub');
+    if (sub) {
+      sub.textContent =
+        retentionDays > 0
+          ? `每次部署的结果都落盘，只保留最近 ${retentionDays} 天，更早的会在服务启动或下次部署结束后清掉。`
+          : '每次部署的结果都落盘，便于回溯「昨天到底发了什么」。';
+    }
 
     // 落盘历史（只有摘要）+ 被关掉的进度存档（有完整现场）合并，按 id 去重
     const byId = new Map();
@@ -814,7 +822,9 @@ export async function renderHistoryPage() {
 
     if (!rows.length) {
       clearTimeout(historyTimer);
-      tbody.innerHTML = '<tr class="empty-row"><td colspan="8">还没有部署记录</td></tr>';
+      tbody.innerHTML = `<tr class="empty-row"><td colspan="8">还没有部署记录${
+        retentionDays > 0 ? `（只保留最近 ${retentionDays} 天）` : ''
+      }</td></tr>`;
       return;
     }
     tbody.innerHTML = rows
