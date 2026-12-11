@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { exec, fmtMs, stripAnsi } from './util.js';
 import { Transport } from './transport.js';
-import { ensureSource, gitInfo } from './git.js';
+import { ensureSource, gitInfo, removeWorktree } from './git.js';
 import { findArtifact, template } from './config.js';
 
 /** 单引号包裹，安全传给远端 shell */
@@ -14,6 +14,49 @@ export class DeployEngine {
     this.store = store;
     this.active = new Map(); // runId -> {abort, tail}
     this.buildLocks = new Map(); // 构建目录 -> 排队链
+    this.worktreeUsers = new Map(); // worktree 目录 -> {count, repoRoot}，用完就删
+  }
+
+  /** 记一条部署正在用这个 worktree */
+  acquireWorktree(dir, repoRoot) {
+    const cur = this.worktreeUsers.get(dir);
+    if (cur) cur.count += 1;
+    else this.worktreeUsers.set(dir, { count: 1, repoRoot });
+  }
+
+  /** 归还；返回还在用的部署条数（0 = 可以删了） */
+  releaseWorktree(dir) {
+    const cur = this.worktreeUsers.get(dir);
+    if (!cur) return 0;
+    cur.count -= 1;
+    if (cur.count <= 0) {
+      this.worktreeUsers.delete(dir);
+      return 0;
+    }
+    return cur.count;
+  }
+
+  /** 发版结束（成功/失败/取消都一样）后删除 worktree，不做保留 */
+  async cleanupWorktree(run, src) {
+    if (!src?.worktree) return;
+    const store = this.store;
+    try {
+      await this.withBuildLock(`wt:${src.repoRoot}`, async () => {
+        const left = this.releaseWorktree(src.dir);
+        if (left > 0) {
+          store.log(run, 'done', 'info', `worktree 还被另外 ${left} 条部署用着，等它们结束再删`);
+          return;
+        }
+        // 再等一下这个目录上的构建锁：被取消的构建可能还在收尾，别把目录从它脚下抽走
+        await this.withBuildLock(src.dir, async () => {
+          await removeWorktree(src.repoRoot, src.dir, { onLine: (lvl, t) => store.log(run, 'done', lvl, t) });
+        });
+      });
+    } catch (e) {
+      store.log(run, 'done', 'warn', `删除 worktree 失败：${e.message}`);
+    }
+    // 被「关闭」过的进度：把清理这段也写回存档，历史页才看得到
+    store.refreshArchive(run);
   }
 
   /**
@@ -113,6 +156,7 @@ export class DeployEngine {
     const signal = abort.signal;
     let profile = null;
     let transport = null;
+    let src = null;
 
     const log = (phase, level, text) => store.log(run, phase, level, text);
     const onCmdLine = (phase) => (stream, line) => log(phase, stream === 'stderr' ? 'warn' : 'out', stripAnsi(line));
@@ -151,15 +195,19 @@ export class DeployEngine {
       // ---------- 2. 检出分支（worktree，不动工作区） ----------
       store.phaseStart(run, 'source');
       const isRepo = profile.workspace && fs.existsSync(path.join(profile.workspace, '.git'));
-      let src;
       if (!isRepo) {
-        src = { dir: profile.moduleAbs, branch: '工作区', mode: 'direct', commit: '-' };
+        src = { dir: profile.moduleAbs, branch: '工作区', mode: 'direct', commit: '-', worktree: false };
         log('source', 'warn', '代码目录不是 git 仓库，跳过分支检出，直接使用当前目录');
       } else {
-        src = await ensureSource(profile.workspace, profile.branch, { onLine: onCmdLine('source') });
+        // 同一个仓库的 worktree 创建/删除串行，避免两条部署同时建/删同一个目录
+        src = await this.withBuildLock(`wt:${profile.workspace}`, async () => {
+          const s = await ensureSource(profile.workspace, profile.branch, { onLine: onCmdLine('source') });
+          if (s.worktree) this.acquireWorktree(s.dir, s.repoRoot);
+          return s;
+        });
         log('source', 'ok', src.mode === 'worktree'
-          ? `已用独立 worktree 检出 ${src.branch} @ ${src.commit}（当前工作区未被切换）`
-          : `直接使用工作区当前分支 ${src.branch} @ ${src.commit}`);
+          ? `已用独立 worktree 检出 ${src.branch} @ ${src.commit}（当前工作区未被切换，发版结束后删除）`
+          : `直接使用工作区 ${src.branch} @ ${src.commit}（未建 worktree）`);
       }
       run.branch = src.branch;
       run.result.commit = src.commit;
@@ -384,6 +432,8 @@ export class DeployEngine {
     } finally {
       handle.tail?.stop?.();
       this.active.delete(run.id);
+      // 发版结束就把 worktree 删掉，不做保留
+      await this.cleanupWorktree(run, src);
     }
   }
 

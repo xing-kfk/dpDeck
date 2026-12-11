@@ -5,7 +5,7 @@ dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用
 
 - **Web 端**：`node server.js` 起服务，浏览器打开就能用，零 npm 依赖、无构建步骤
 - **三张表管全部**：服务器 / 模块 / 部署关系，全部在页面上增删改
-- **分支不打架**：要打别的分支的包，用 `git worktree` 单独检出，**不动你正在写的工作区**
+- **分支不打架**：要打别的分支的包，在 **dpDeck 同级目录** 建独立 `git worktree` 检出，**不动你正在写的工作区**；版本和本地一致时直接用本地，**发版结束即删**
 - **日志自动判活**：tail 日志命中启动成功标志 → 观察 N 秒 → **自动关闭日志流**；命中异常立即判失败
 - **MCP 原生**：Claude Code / Cursor / WorkBuddy / Codex 接上就能说「把 order-service 部署到预发，确认启动没问题」
 
@@ -179,9 +179,9 @@ meta      workspace / defaults / version
 解析配置 → 检出分支 → 打包 → 校验产物 → 上传 → 启动 → 日志看护 → 完成
 ```
 
-1. **解析**：把 服务器 + 模块 + 部署关系 合成最终配置，生成构建命令（`mvn -B -ntp -pl <module> -am -DskipTests package`），顺手 ping 目标机，失败立刻停。
-2. **检出分支**：目标分支 == 仓库当前分支 → 直接用；否则 `git worktree add .dpdeck/worktrees/<branch>`，**独立目录检出，不切你的分支、不 stash**。模块不在 git 仓库里也能跑（跳过检出并提示）。
-3. **打包**：Maven 用 `-pl <module> -am` 精确构建；模块目录独立时自动换 `-f <module>/pom.xml`；Gradle 用 `:module:bootJar`；也可写自定义命令。
+1. **解析**：把 服务器 + 模块 + 部署关系 合成最终配置，生成构建命令（`mvn -B -ntp -f pom.xml -DskipTests package`，聚合工程一律最外层整包），顺手 ping 目标机，失败立刻停。
+2. **检出分支**：目标分支 == 当前分支，**或目标分支的提交 == 本地当前提交** → 直接用工作区；版本不同才在 **dpDeck 项目同级** 的 `dpdeck-worktrees/<仓库>-<hash>/<分支>` 建独立 worktree（**不进业务仓库**、不切你的分支、不 stash），**发版结束（成功/失败/取消）立刻删除，不做保留**。模块不在 git 仓库里也能跑（跳过检出并提示）。
+3. **打包**：在仓库根整包构建（`mvn -B -ntp -f pom.xml -DskipTests package`），构建参数里的 `-pl/-am` 会被自动剥掉 —— 多模块工程只挑子模块进 reactor 会因兄弟模块依赖解析不到而报错；Gradle 用 `./gradlew bootJar`；也可写自定义命令。同一工程目录串行构建，facade + job 一起部署不会互相踩 `target/`。
 4. **校验产物**：按 glob 找最新 jar（排除 `*.sources.jar`）。
 5. **上传**：走系统 `ssh`（天然支持 `~/.ssh/config`、跳板机、密钥），流式上传 + 字节数校验，覆盖前先备份到 `.backup/`。
 6. **启动**：在 `workDir` 下 `nohup setsid bash -lc "<script> <args>"`（如 `cd ../ → ./38020_terminalCenter.sh restart log`），命令输出进 `<jar 目录>/logs/boot.out`，注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR` + 你配置的变量；启动脚本写了 `logs/app.pid` 会读回来当 pid。
@@ -250,7 +250,7 @@ claude mcp add dpdeck -- node /绝对路径/dpDeck/mcp/dpdeck-mcp.js
   - 换机器或删了 `~/.dpdeck/secret.key`，旧密文解不开，重新填一次密码即可。
 - 也可以用私钥（`keyPath`）或 ssh-agent；三者优先级：密码 > 私钥 > agent。密码登录要求目标机 `sshd` 未关闭 `PasswordAuthentication`。
 - 生产环境建议在部署关系的 `script` 上换成需要二次确认的包装脚本，或用 CODEOWNERS 管住 `dpdeck.json`。
-- `git worktree` 目录在 `<repo>/.dpdeck/worktrees/`，已加入 `.gitignore`，可定期 `git worktree prune`。
+- `git worktree` 建在 **dpDeck 项目同级** 的 `dpdeck-worktrees/`（不进业务仓库），可用环境变量 `DPDECK_WORKTREE_ROOT` 改位置；**发版结束就删**，异常退出留下的残留会在下次部署时自动清理。
 
 ## 已知限制
 
