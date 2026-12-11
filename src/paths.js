@@ -12,7 +12,9 @@
  *   data/secret.key              密码加密密钥（0600，不进 git）
  *   data/worktrees/<仓库>/<分支>  按分支打包用的临时 worktree，用完就删
  *   data/mcp-spawn.log           MCP 自动拉起服务时的日志
- *   data/demo/                   演示环境（gen-demo 生成，可随时删）
+ *
+ * 注意 data/demo/ 不在这套布局里：它是「另起一套」数据目录（自带 db/config/history），
+ * 由 scripts/gen-demo.mjs 生成，用 --data-dir data/demo 单独启动。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,7 +56,6 @@ export function layoutOf(dataDir) {
     secretFile: path.join(root, 'secret.key'),
     worktreeDir: path.join(root, 'worktrees'),
     mcpLogFile: path.join(root, 'mcp-spawn.log'),
-    demoDir: path.join(root, 'demo'),
   };
 }
 
@@ -73,10 +74,9 @@ export function findSeed(layout, baseDir) {
 }
 
 /** 把布局里该建的目录建好（db / config / history / runs / worktrees） */
-export function ensureLayout(layout, { demo = false } = {}) {
+export function ensureLayout(layout) {
   for (const dir of [layout.dbDir, layout.configDir, layout.historyDir, layout.runsDir, layout.worktreeDir]) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  if (demo) fs.mkdirSync(layout.demoDir, { recursive: true });
   return layout;
 }

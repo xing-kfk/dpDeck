@@ -15,7 +15,7 @@
     "start": "node server.js",
     "dev": "node server.js --port 7788",
     "mcp": "node mcp/dpdeck-mcp.js",
-    "demo": "node scripts/gen-demo.mjs && node server.js --data-dir data/demo --port 7789",
+    "demo": "node scripts/gen-demo.mjs && node server.js --data-dir \"${DPDECK_DEMO_DIR:-data/demo}\" --port 7789",
     "test": "node test/e2e.mjs && node test/mcp-test.mjs",
     "gen-demo": "node scripts/gen-demo.mjs",
     "smoke": "node scripts/smoke.mjs"
