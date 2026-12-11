@@ -246,17 +246,24 @@ export class Transport {
    *
    * 只杀 launcher 子树里 `tail -f` 那些进程就够：tail 一死，脚本里的 watch_log 自然返回、
    * 脚本退出、launcher 也跟着退出，应用（java）不受影响。
+   *
+   * expect：pidfile 里记的 pid 可能已经被系统回收给别的进程，先核对命令行里有没有这个片段
+   * （一般是启动脚本名），对不上就不动它 —— 宁可不收，也不能误杀别人的进程。
    */
-  async stopLogStream(pidFile, { signal } = {}) {
+  async stopLogStream(pidFile, { signal, expect } = {}) {
     const pid = await this.readPidFile(pidFile);
     if (!pid) return false;
+    const guard = expect
+      ? `if ps -o args= -p ${Number(pid)} 2>/dev/null | grep -qF ${q(expect)}; then `
+      : 'if true; then ';
     const script =
       // 找出 root 的所有后代，命中 `tail -f` 的杀掉
+      `${guard}` +
       `ps -eo pid,ppid,args 2>/dev/null | awk -v root=${Number(pid)} ` +
       `'NR>0{p[NR]=$1;pp[NR]=$2;a[NR]=$0} END{d[root]=1; for(k=0;k<8;k++) for(i in p) if(d[pp[i]]) d[p[i]]=1; ` +
       `for(i in p) if(p[i] ~ /^[0-9]+$/ && d[p[i]] && a[i] ~ /tail -f/) print p[i]}' ` +
       `| while read -r p; do kill "$p" 2>/dev/null; done; ` +
-      `kill ${Number(pid)} 2>/dev/null; true`;
+      `kill ${Number(pid)} 2>/dev/null; fi; true`;
     try {
       await this.run(script, { signal });
       return true;

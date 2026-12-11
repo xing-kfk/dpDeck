@@ -188,8 +188,10 @@ export class DeployEngine {
     let src = null;
     /** 产物快照：同 worktree 并发时，后面那条会重新打包覆盖 target/，上传必须用定格下来的那份 */
     let builtArtifact = null;
-    // output 型日志源的 pidfile（finally 里要按它收掉脚本侧的 tail）
+    // output 型日志源：pidfile 用来收掉脚本侧的 tail，out 文件跑完就删（内容已进本次 run 的日志）
     let logStreamPidFile = null;
+    let logStreamFile = null;
+    let logStreamExpect = '';
 
     const log = (phase, level, text) => store.log(run, phase, level, text);
     const onCmdLine = (phase) => (stream, line) => log(phase, stream === 'stderr' ? 'warn' : 'out', stripAnsi(line));
@@ -431,9 +433,13 @@ export class DeployEngine {
             : path.posix.join(remoteDir, profile.log.path);
 
       if (logSource === 'output') {
+        logStreamFile = bootLog;
+        logStreamExpect = path.posix.basename(profile.script || '') || '';
         // 上一个日志流还挂着的话先收掉：脚本的 log 模式是个常驻 tail，
         // 不收掉就每部署一次多一个写手（日志按份数重复），换服务还会串台。
-        const stopped = await transport.stopLogStream(launcherPidFile, { signal }).catch(() => false);
+        const stopped = await transport
+          .stopLogStream(launcherPidFile, { signal, expect: logStreamExpect })
+          .catch(() => false);
         if (stopped) log('start', 'info', `已关闭上一次的日志流（${path.posix.basename(launcherPidFile)}）`);
         await transport.run(
           `mkdir -p ${shq(path.posix.dirname(bootLog))} && : > ${shq(bootLog)} 2>/dev/null || true`,
@@ -513,7 +519,12 @@ export class DeployEngine {
       handle.tail?.stop?.();
       // 看护结束就把脚本那边的 tail 收掉，别让它一直挂着往 dpdeck-<服务>.out 里写
       if (logStreamPidFile) {
-        await transport?.stopLogStream(logStreamPidFile).catch(() => false);
+        // 先把脚本那边的 tail 收掉，再删 out 文件：否则删了它还在往（已删除的）inode 写
+        await transport?.stopLogStream(logStreamPidFile, { expect: logStreamExpect }).catch(() => false);
+      }
+      if (logStreamFile) {
+        // 判定结果已经落到本次 run 的日志里了，远端这个 .out 不留，免得一天下来堆一地
+        await transport?.run(`rm -f ${shq(logStreamFile)} 2>/dev/null || true`).catch(() => {});
       }
       this.active.delete(run.id);
       // 产物快照用完就删（不是原文件才删）
