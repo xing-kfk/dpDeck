@@ -21,7 +21,7 @@ dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用
 | ② 每个模块在我本地的代码路径 | **模块** 页 | 新增时「选择…」挑目录或直接填路径，点「读取」自动带出模块名 / git 仓库与分支 / 构建方式 / 产物 / 随包文件；也能扫描整个仓库批量导入 |
 | ③ 这台服务器上有哪些模块、各用哪个分支 | **部署关系** 页 | 一条记录 = 服务器 × 模块，带分支。同一模块可以挂到多台机器、不同分支 |
 | ④ 部署到服务器的哪个目录 | **部署关系** 页 | 远端目录，支持 `{baseDir}/{env}/{module}` 模板 |
-| ⑤ 发送后执行哪个脚本 | **部署关系** 页 | 启动脚本、脚本参数、服务端口、注入的环境变量 |
+| ⑤ 发送后执行哪个脚本 | **部署关系** 页 | jar 上传目录、命令执行目录、启动脚本 + 参数（如 `restart log`）、服务端口、注入的环境变量 |
 
 一句话：**服务器配一次，模块配一次，剩下的组合都在部署关系里**。不用为「每个模块每个环境」重复写配置。
 
@@ -144,11 +144,12 @@ meta      workspace / defaults / version
     "serverId": "srv_test01", "moduleId": "mod_user",
     "env": "test",                         // 环境分组（用于过滤和默认目录）
     "branch": "develop",                   // 留空/auto = 用仓库当前分支
-    "remoteDir": "{baseDir}/{env}/{module}",
-    "script": "./start.sh", "scriptArgs": "",
+    "remoteDir": "/opt/app/bin/jar",      // jar 传到这（支持 {baseDir}/{env}/{module}）
+    "workDir": "../",                      // 在这执行脚本（留空=jar 目录；../ = 上一级）
+    "script": "./38020_terminalCenter.sh", "scriptArgs": "restart log",
     "port": 8081,
     "variables": { "SPRING_PROFILES_ACTIVE": "test" },
-    "log": { "timeoutSec": 180, "graceSec": 10 }
+    "log": { "source": "output", "timeoutSec": 180, "graceSec": 10 }  // output = 跟踪命令输出
   }]
 }
 ```
@@ -156,7 +157,13 @@ meta      workspace / defaults / version
 </details>
 
 `defaults` 里放公共的构建参数、日志正则、启动脚本名，模块和部署关系只覆盖差异。
-`remoteDir` / 自定义构建命令支持这些占位符：`{baseDir} {env} {module} {branch} {commit} {service} {port}`。
+`remoteDir` / `workDir` / 自定义构建命令支持这些占位符：`{baseDir} {env} {module} {branch} {commit} {service} {port}`。
+
+最终执行的就是一条命令：`cd <workDir> && <script> <scriptArgs>`，表单里有实时预览。
+`workDir` 留空就用 jar 目录；写 `../` 表示 jar 目录的上一级（对应 `cd ../` 的用法）。
+
+日志有两种来源：`file`（默认，跟踪应用自己写的日志文件）和 `output`（跟踪启动命令自己的输出，
+适合 `xxx.sh restart log` 这种脚本把日志直接吐到终端的场景）。
 
 > 老的 `dpdeck.json` / `dpdeck.yaml`（含 v1 的 `services × envs` 结构）在库为空时会被**导入一次**，之后不再读它；原文件保留不动。
 
@@ -173,7 +180,7 @@ meta      workspace / defaults / version
 3. **打包**：Maven 用 `-pl <module> -am` 精确构建；模块目录独立时自动换 `-f <module>/pom.xml`；Gradle 用 `:module:bootJar`；也可写自定义命令。
 4. **校验产物**：按 glob 找最新 jar（排除 `*.sources.jar`）。
 5. **上传**：走系统 `ssh`（天然支持 `~/.ssh/config`、跳板机、密钥），流式上传 + 字节数校验，覆盖前先备份到 `.backup/`。
-6. **启动**：远端 `nohup setsid bash -lc ./start.sh`，注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR` + 你配置的变量；启动脚本写了 `logs/app.pid` 会读回来当 pid。
+6. **启动**：在 `workDir` 下 `nohup setsid bash -lc "<script> <args>"`（如 `cd ../ → ./38020_terminalCenter.sh restart log`），命令输出进 `<jar 目录>/logs/boot.out`，注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR` + 你配置的变量；启动脚本写了 `logs/app.pid` 会读回来当 pid。
 7. **日志看护**：启动前先把旧日志归档成 `app.log.<时间戳>`（否则 tail 会读到上次的 `Started ...` 误判成功），
    然后 `tail -F` 跟踪新日志 → 命中 `failure` 立即失败 / 命中 `success` 后观察 `graceSec` → **关闭日志流**并写结论；
    进程在命中前退出会被 5s 存活探测抓出来，并回捞 60 行日志。

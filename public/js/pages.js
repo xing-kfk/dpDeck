@@ -301,7 +301,7 @@ export async function scanCode() {
 /* ==================== 部署关系 ==================== */
 function targetTable(list) {
   return `<div class="table-wrap"><table class="table">
-    <thead><tr><th>模块</th><th>环境</th><th>分支</th><th>远端目录</th><th>启动脚本</th><th>端口</th><th></th></tr></thead>
+    <thead><tr><th>模块</th><th>环境</th><th>分支</th><th>jar 目录</th><th>执行命令</th><th>端口</th><th></th></tr></thead>
     <tbody>
       ${list
         .map(
@@ -314,8 +314,10 @@ function targetTable(list) {
         </td>
         <td><span class="badge">${esc(t.env || '未分组')}</span></td>
         <td class="mono">${esc(t.branch || 'auto')}</td>
-        <td class="path wrap" title="${esc(t.remoteDirResolved)}">${esc(t.remoteDirResolved || '—')}</td>
-        <td class="mono">${esc(t.scriptResolved || '')}</td>
+        <td class="path wrap" title="${esc(t.remoteDirResolved)}">${esc(shortPath(t.remoteDirResolved) || '—')}</td>
+        <td class="path wrap" title="${esc(`cd ${t.workDirResolved || ''} && ${t.startCommand || ''}`)}">${esc(
+          t.startCommand || '—'
+        )}${t.log?.source === 'output' ? ' <span class="badge">输出日志</span>' : ''}</td>
         <td class="mono">${t.port == null ? '—' : esc(t.port)}</td>
         <td><div class="row-actions">
           <button class="mini" data-act="edit">编辑</button>
@@ -341,9 +343,9 @@ export function renderTargetsPage() {
     return;
   }
   if (!list.length) {
-    panel.innerHTML = emptyCta('还没有部署关系', '把模块挂到服务器上：选服务器 + 模块，填分支和远端目录即可。', [
+    panel.innerHTML = emptyCta('还没有部署关系', '把模块挂到服务器上：选服务器 + 模块，填 jar 目录、执行目录、启动脚本和参数。', [
       '点「批量添加」可以一次挂多个模块',
-      '分支留空 = 跟仓库当前分支',
+      '分支从下拉里选（auto = 跟仓库当前分支）',
     ]);
     return;
   }
@@ -381,6 +383,7 @@ export function renderTargetsPage() {
 
 const targetValues = (t) => ({
   ...t,
+  logSource: t.log?.source || 'file',
   logPath: t.log?.path || '',
   logSuccess: t.log?.success || '',
   logFailure: t.log?.failure || '',
@@ -391,6 +394,7 @@ const targetValues = (t) => ({
 
 const targetBody = (v) => {
   const log = {};
+  if (v.logSource && v.logSource !== 'file') log.source = v.logSource;
   if (v.logPath) log.path = v.logPath;
   if (v.logSuccess) log.success = v.logSuccess;
   if (v.logFailure) log.failure = v.logFailure;
@@ -403,6 +407,7 @@ const targetBody = (v) => {
     branch: v.branch,
     port: v.port,
     remoteDir: v.remoteDir,
+    workDir: v.workDir,
     script: v.script,
     scriptArgs: v.scriptArgs,
     keepReleases: v.keepReleases,
@@ -420,7 +425,7 @@ export async function addTarget(preset = {}) {
     title: '新增部署关系',
     sub: '服务器 × 模块',
     fields: TARGET_FIELDS({ servers: list, modules: mods }),
-    values: { script: './start.sh', logPath: 'logs/app.log', ...preset },
+    values: { script: './start.sh', scriptArgs: '', logSource: 'file', logPath: 'logs/app.log', ...preset },
     onSubmit: async (vals) => {
       await api('/api/targets', { method: 'POST', body: targetBody(vals) });
       toast('部署关系已添加', 'ok');

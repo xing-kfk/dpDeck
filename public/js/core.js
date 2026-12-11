@@ -153,6 +153,22 @@ export function openDrawer({ title, sub, fields, values = {}, submitText = '保�
         vals = collect(fields, grid, vals);
         paint();
       }, showErr));
+
+      // 部署关系：实时预览最终执行的命令，避免目录/脚本拼错
+      if (fields.some((f) => f.key === 'script')) {
+        const pv = document.createElement('div');
+        pv.className = 'cmd-preview';
+        grid.appendChild(pv);
+        const upd = () => {
+          const g = (k) => String($(`[data-key="${k}"]`, grid)?.value ?? '').trim();
+          const dir = g('workDir') || g('remoteDir') || '（jar 目录）';
+          const cmd = [g('script') || '…', g('scriptArgs')].filter(Boolean).join(' ');
+          pv.innerHTML = `<span class="k">最终命令</span><code>cd ${esc(dir)} &amp;&amp; ${esc(cmd)}</code>`;
+        };
+        grid.addEventListener('input', upd);
+        grid.addEventListener('change', upd);
+        upd();
+      }
     };
 
     const doSubmit = async () => {
@@ -193,6 +209,37 @@ export function openDrawer({ title, sub, fields, values = {}, submitText = '保�
     paint();
     mask.hidden = false;
   });
+}
+
+/** 把模块仓库的真实分支灌进「分支」下拉，保留当前已选值 */
+async function loadBranchOptions(holder, { notify = false } = {}) {
+  const sel = $('[data-key="branch"]', holder);
+  if (!sel) return;
+  const moduleId = $('[data-key="moduleId"]', holder)?.value;
+  if (!moduleId) return;
+  const curRaw = sel.value;
+  const cur = curRaw && curRaw !== 'auto' ? curRaw : '';
+  try {
+    const r = await api(`/api/modules/${moduleId}/branches`);
+    const names = (r.branches || []).map((b) => b.name);
+    const opts = [`<option value="">auto（当前 ${esc(r.current || '—')}）</option>`];
+    for (const n of names) {
+      opts.push(`<option value="${esc(n)}" ${n === cur ? 'selected' : ''}>${esc(n)}</option>`);
+    }
+    if (cur && !names.includes(cur)) {
+      opts.push(`<option value="${esc(cur)}" selected>${esc(cur)}（仓库里没有这个分支）</option>`);
+    }
+    sel.innerHTML = opts.join('');
+    if (r.error) {
+      sel.innerHTML = `<option value="">auto（读不到分支：${esc(r.error)}）</option>` +
+        (cur ? `<option value="${esc(cur)}" selected>${esc(cur)}</option>` : '');
+      if (notify) toast(r.error, 'err');
+    } else if (notify) {
+      toast(`已读取 ${names.length} 个分支（当前 ${r.current || '—'}）`, 'ok');
+    }
+  } catch (e) {
+    if (notify) toast(`读取分支失败：${e.message}`, 'err');
+  }
 }
 
 function renderFields(fields, vals, reflow, showErr) {
@@ -239,9 +286,14 @@ function renderFields(fields, vals, reflow, showErr) {
       </div>
       <div class="inspect-box" data-inspect="${f.key}" hidden></div>`;
     } else if (f.type === 'branch') {
-      input = `<input type="text" data-key="${f.key}" value="${esc(v)}" placeholder="${esc(f.placeholder || 'auto / develop')}" />
-        <datalist id="dl-${f.key}"></datalist>
-        <button type="button" class="mini inline-btn" data-act="loadbranches">读取分支</button>`;
+      const preset = v && String(v) !== 'auto' ? v : '';
+      input = `<div class="path-row">
+        <select data-key="${f.key}" class="branch-pick">
+          <option value="">auto（仓库当前分支）</option>
+          ${preset ? `<option value="${esc(preset)}" selected>${esc(preset)}</option>` : ''}
+        </select>
+        <button type="button" class="mini" data-act="loadbranches" title="从模块所在仓库读取分支列表">刷新</button>
+      </div>`;
     } else {
       const type = f.type === 'number' ? 'number' : f.type === 'password' ? 'password' : 'text';
       input = `<input type="${type}" data-key="${f.key}" value="${esc(v)}" placeholder="${esc(f.placeholder || '')}" ${
@@ -253,8 +305,16 @@ function renderFields(fields, vals, reflow, showErr) {
   }
   holder.appendChild(frag);
 
+  // 有分支字段就先把真实分支灌进下拉
+  if (fields.some((f) => f.type === 'branch')) setTimeout(() => loadBranchOptions(holder), 0);
+
   holder.addEventListener('change', (e) => {
-    const field = fields.find((f) => f.key === e.target.dataset.key);
+    const key = e.target.dataset.key;
+    const field = fields.find((f) => f.key === key);
+    // 选了模块：分支下拉跟着换（模块可能在不同仓库）
+    if (key === 'moduleId' && fields.some((f) => f.type === 'branch')) {
+      loadBranchOptions(holder);
+    }
     if (field?.reflow) reflow();
   });
 
@@ -262,17 +322,7 @@ function renderFields(fields, vals, reflow, showErr) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (!act) return;
     if (act === 'loadbranches') {
-      const moduleId = $('[data-key="moduleId"]', holder)?.value;
-      if (!moduleId) return toast('先选择模块', 'err');
-      try {
-        const r = await api(`/api/modules/${moduleId}/branches`);
-        const dl = $('datalist', holder);
-        if (dl) dl.innerHTML = (r.branches || []).map((b) => `<option value="${esc(b.name)}"></option>`).join('');
-        if (r.error) toast(r.error, 'err');
-        else toast(`已读取 ${(r.branches || []).length} 个分支（当前 ${r.current || '—'}）`, 'ok');
-      } catch (err) {
-        toast(`读取分支失败：${err.message}`, 'err');
-      }
+      await loadBranchOptions(holder, { notify: true });
     }
     if (act === 'pickdir') {
       const input = $('[data-key="path"]', holder);
@@ -470,22 +520,47 @@ export function TARGET_FIELDS({ servers, modules }) {
       options: modules.map((m) => ({ value: m.id, label: `${m.label || m.name}（${shortPath(m.path)}）` })),
     },
     { key: 'env', label: '环境分组', type: 'text', placeholder: 'test / staging / prod', help: '用来分组和过滤，也参与默认远端目录' },
-    { key: 'branch', label: '分支', type: 'branch', placeholder: 'auto（跟仓库当前分支）', help: '留空或 auto = 用仓库当前分支' },
+    {
+      key: 'branch',
+      label: '分支',
+      type: 'branch',
+      help: '下拉里是模块所在仓库的真实分支；选 auto = 用仓库当前分支',
+    },
     { key: 'port', label: '服务端口', type: 'number', placeholder: '8081', help: '会通过 DPDECK_PORT 传给启动脚本' },
     { type: 'section', label: '放到哪、怎么起' },
     {
       key: 'remoteDir',
-      label: '远端目录',
+      label: 'jar 上传目录',
       type: 'text',
       full: true,
-      placeholder: '{baseDir}/{env}/{module}',
-      help: '留空则用 {baseDir}/{环境}/{模块名}；支持 {baseDir} {env} {module} 占位符',
+      placeholder: '/opt/app/bin/jar',
+      help: '打好的 jar 传到这里；留空则用 {baseDir}/{env}/{module}，支持 {baseDir} {env} {module} 占位符',
     },
-    { key: 'script', label: '启动脚本', type: 'text', default: './start.sh', help: '相对远端目录，或绝对路径' },
-    { key: 'scriptArgs', label: '脚本参数', type: 'text' },
+    {
+      key: 'workDir',
+      label: '命令执行目录',
+      type: 'text',
+      full: true,
+      placeholder: '../  或  /opt/app/bin',
+      help: '在哪执行启动脚本。留空=jar 目录本身；写 ../ 表示 jar 目录的上一级；也支持绝对路径',
+    },
+    { key: 'script', label: '启动脚本', type: 'text', placeholder: './38020_terminalCenter.sh', help: '相对命令执行目录，或绝对路径' },
+    { key: 'scriptArgs', label: '脚本参数', type: 'text', placeholder: 'restart log', help: '按空格拼在脚本后面' },
     { key: 'keepReleases', label: '保留备份数', type: 'number', placeholder: '5' },
     { type: 'section', label: '日志判定' },
-    { key: 'logPath', label: '日志路径', type: 'text', default: 'logs/app.log', help: '相对远端目录，或绝对路径' },
+    {
+      key: 'logSource',
+      label: '日志来源',
+      type: 'select',
+      reflow: true,
+      default: 'file',
+      options: [
+        { value: 'file', label: '应用日志文件' },
+        { value: 'output', label: '启动命令的输出' },
+      ],
+      help: '应用自己写日志选「文件」；像 restart log 这种脚本直接吐日志到终端的选「输出」',
+    },
+    { key: 'logPath', label: '日志路径', type: 'text', default: 'logs/app.log', help: '日志来源=文件 时用；相对 jar 目录，或绝对路径' },
     {
       key: 'logSuccess',
       label: '启动成功标志',

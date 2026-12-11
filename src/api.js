@@ -237,7 +237,10 @@ export function createApi({ config, store, engine }) {
             return json(res, 200, {
               ok: true,
               remoteDir: p.remoteDir,
+              workDir: p.workDir,
               script: p.script,
+              scriptArgs: p.scriptArgs,
+              startCommand: p.startCommand,
               buildCommand: p.buildCommand,
               log: p.log,
               warnings: p.warnings,

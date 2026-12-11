@@ -2,9 +2,18 @@
   "version": 2,
   "workspace": "~/code/backend",
   "defaults": {
-    "build": { "tool": "maven", "args": ["-DskipTests", "-Dmaven.javadoc.skip=true"], "command": "" },
+    "build": {
+      "tool": "maven",
+      "args": [
+        "-DskipTests",
+        "-Dmaven.javadoc.skip=true"
+      ],
+      "command": ""
+    },
     "artifact": "target/*.jar",
-    "extra": ["start.sh"],
+    "extra": [
+      "start.sh"
+    ],
     "script": "./start.sh",
     "keepReleases": 5,
     "layout": "fixed",
@@ -57,7 +66,9 @@
       "keyPath": "~/.ssh/id_rsa",
       "password": "",
       "baseDir": "/opt/apps",
-      "sshOptions": ["ProxyJump=bastion.corp.local"],
+      "sshOptions": [
+        "ProxyJump=bastion.corp.local"
+      ],
       "note": ""
     }
   ],
@@ -68,9 +79,17 @@
       "label": "用户服务",
       "path": "user/user-service",
       "repoRoot": "",
-      "build": { "tool": "maven", "args": ["-DskipTests"], "command": "" },
+      "build": {
+        "tool": "maven",
+        "args": [
+          "-DskipTests"
+        ],
+        "command": ""
+      },
       "artifact": "target/*.jar",
-      "extra": ["start.sh"],
+      "extra": [
+        "start.sh"
+      ],
       "log": {},
       "note": ""
     },
@@ -80,9 +99,18 @@
       "label": "订单服务",
       "path": "order/order-service",
       "repoRoot": "",
-      "build": { "tool": "maven", "args": ["-DskipTests", "-Pspring-boot-repackage"], "command": "" },
+      "build": {
+        "tool": "maven",
+        "args": [
+          "-DskipTests",
+          "-Pspring-boot-repackage"
+        ],
+        "command": ""
+      },
       "artifact": "target/*.jar",
-      "extra": ["start.sh"],
+      "extra": [
+        "start.sh"
+      ],
       "log": {},
       "note": ""
     },
@@ -98,7 +126,10 @@
         "command": "mvn -B -pl {module} -am clean package -DskipTests -P{env} && echo built-on-{branch}"
       },
       "artifact": "target/*.jar",
-      "extra": ["start.sh", "conf/application.yml"],
+      "extra": [
+        "start.sh",
+        "conf/application.yml"
+      ],
       "log": {},
       "note": "需要先跑代码生成，所以用自定义命令"
     }
@@ -117,10 +148,14 @@
       "artifact": "",
       "keepReleases": null,
       "layout": "",
-      "variables": { "SPRING_PROFILES_ACTIVE": "test", "JAVA_OPTS": "-Xms512m -Xmx1g" },
+      "variables": {
+        "SPRING_PROFILES_ACTIVE": "test",
+        "JAVA_OPTS": "-Xms512m -Xmx1g"
+      },
       "extra": [],
       "log": {},
-      "note": ""
+      "note": "",
+      "workDir": ""
     },
     {
       "id": "tgt_user_pre",
@@ -135,10 +170,13 @@
       "artifact": "",
       "keepReleases": null,
       "layout": "",
-      "variables": { "SPRING_PROFILES_ACTIVE": "pre" },
+      "variables": {
+        "SPRING_PROFILES_ACTIVE": "pre"
+      },
       "extra": [],
       "log": {},
-      "note": ""
+      "note": "",
+      "workDir": ""
     },
     {
       "id": "tgt_order_test",
@@ -153,10 +191,13 @@
       "artifact": "",
       "keepReleases": null,
       "layout": "",
-      "variables": { "SPRING_PROFILES_ACTIVE": "test" },
+      "variables": {
+        "SPRING_PROFILES_ACTIVE": "test"
+      },
       "extra": [],
       "log": {},
-      "note": ""
+      "note": "",
+      "workDir": ""
     },
     {
       "id": "tgt_gateway_prod",
@@ -164,17 +205,25 @@
       "moduleId": "mod_gateway",
       "env": "prod",
       "branch": "main",
-      "remoteDir": "/opt/apps/gateway",
-      "script": "./start.sh",
-      "scriptArgs": "--spring.profiles.active=prod",
+      "remoteDir": "/opt/app/bin/jar",
+      "script": "./38020_terminalCenter.sh",
+      "scriptArgs": "restart log",
       "port": 8080,
       "artifact": "",
       "keepReleases": 10,
       "layout": "",
-      "variables": { "SPRING_PROFILES_ACTIVE": "prod", "JAVA_OPTS": "-Xms2g -Xmx2g -XX:+UseG1GC" },
+      "variables": {
+        "SPRING_PROFILES_ACTIVE": "prod",
+        "JAVA_OPTS": "-Xms2g -Xmx2g -XX:+UseG1GC"
+      },
       "extra": [],
-      "log": { "timeoutSec": 240, "graceSec": 15 },
-      "note": ""
+      "log": {
+        "timeoutSec": 240,
+        "graceSec": 15,
+        "source": "output"
+      },
+      "note": "",
+      "workDir": "../"
     }
   ]
 }

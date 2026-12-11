@@ -138,7 +138,9 @@ function rowHtml(t) {
         ${opts.map((o) => `<option value="${esc(o.name)}" ${o.name === cur ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
       </select>
     </div>
-    <div class="t-dir" title="${esc(t.remoteDirResolved)}">${esc(shortPath(t.remoteDirResolved))}</div>
+    <div class="t-dir" title="cd ${esc(t.workDirResolved || '')} && ${esc(t.startCommand || '')}">${esc(
+      shortPath(t.remoteDirResolved)
+    )}</div>
     <div>${pill}</div>
     <div class="t-actions">
       <button class="mini" data-act="deploy" title="只部署这一条">部署</button>

@@ -217,6 +217,7 @@ export class Store {
       env: t.env || '',
       branch: t.branch || '',
       remoteDir: t.remoteDir || '',
+      workDir: t.workDir || '',
       script: t.script || '',
       scriptArgs: t.scriptArgs || '',
       port: t.port == null || t.port === '' ? null : Number(t.port),
@@ -425,6 +426,7 @@ export class Store {
         env: '',
         branch: '',
         remoteDir: '',
+        workDir: '',
         script: '',
         scriptArgs: '',
         port: null,
@@ -438,7 +440,7 @@ export class Store {
       };
       this.data.targets.push(tgt);
     }
-    Object.assign(tgt, pick(patch, ['env', 'branch', 'remoteDir', 'script', 'scriptArgs', 'artifact', 'layout', 'note']), {
+    Object.assign(tgt, pick(patch, ['env', 'branch', 'remoteDir', 'workDir', 'script', 'scriptArgs', 'artifact', 'layout', 'note']), {
       serverId,
       moduleId,
     });
@@ -486,6 +488,7 @@ export class Store {
         env,
         branch,
         remoteDir,
+        workDir: '',
         script: '',
         scriptArgs: '',
         port: null,
@@ -590,6 +593,16 @@ export class Store {
       port: t.port || '',
     };
     const remoteDir = template(t.remoteDir || `${server.baseDir}/${t.env || 'default'}/${dirName}`, ctx);
+
+    // 执行目录：留空 = jar 目录；可以写 ../ 这样的相对路径，也可以写绝对路径
+    const workDirCtx = { ...ctx, remoteDir, jarDir: remoteDir };
+    const workDirRaw = template(t.workDir || '', workDirCtx);
+    const workDir = !workDirRaw
+      ? remoteDir
+      : workDirRaw.startsWith('/')
+        ? workDirRaw
+        : path.posix.normalize(path.posix.join(remoteDir, workDirRaw));
+
     const log = deepMerge(deepMerge(GLOBAL_DEFAULTS.log, mod.log || {}), t.log || {});
     const artifact = t.artifact || mod.artifact || GLOBAL_DEFAULTS.artifact;
     const buildCmd = buildCommand({
@@ -632,11 +645,18 @@ export class Store {
       buildCwd: repoRoot || moduleAbs,
       script: t.script || GLOBAL_DEFAULTS.script,
       scriptArgs: t.scriptArgs || '',
+      workDir,
+      // 拼出最终要执行的命令，UI 和日志里都直接展示这一条
+      startCommand: [template(t.script || GLOBAL_DEFAULTS.script, workDirCtx), t.scriptArgs || '']
+        .filter(Boolean)
+        .join(' ')
+        .trim(),
       keepReleases: t.keepReleases ?? GLOBAL_DEFAULTS.keepReleases,
       layout: t.layout || GLOBAL_DEFAULTS.layout,
       port: t.port,
       variables: t.variables || {},
       log: {
+        source: log.source === 'output' ? 'output' : 'file',
         path: log.path,
         success: log.success,
         failure: log.failure,
@@ -697,6 +717,8 @@ export class Store {
         moduleKey: mod ? mod.name : '',
         modulePath: mod ? this.moduleResolved(mod).abs : '',
         remoteDirResolved: resolved ? resolved.remoteDir : '',
+        workDirResolved: resolved ? resolved.workDir : '',
+        startCommand: resolved ? resolved.startCommand : '',
         scriptResolved: resolved ? resolved.script : '',
         logPathResolved: resolved ? resolved.log.path : '',
         buildCommand: resolved ? resolved.buildCommand : '',

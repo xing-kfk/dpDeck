@@ -5,6 +5,9 @@ import { Transport } from './transport.js';
 import { ensureSource, gitInfo } from './git.js';
 import { findArtifact, template } from './config.js';
 
+/** 单引号包裹，安全传给远端 shell */
+const shq = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+
 export class DeployEngine {
   constructor({ config, store }) {
     this.config = config;
@@ -245,7 +248,9 @@ export class DeployEngine {
 
       // ---------- 6. 启动 ----------
       store.phaseStart(run, 'start');
-      const command = [profile.script, profile.scriptArgs].filter(Boolean).join(' ').trim();
+      const command = profile.startCommand || [profile.script, profile.scriptArgs].filter(Boolean).join(' ').trim();
+      const workDir = profile.workDir || remoteDir;
+      const bootLog = path.posix.join(remoteDir, 'logs', 'boot.out');
       const startEnv = {
         ...(profile.variables || {}),
         DPDECK_SERVICE: profile.service,
@@ -257,18 +262,34 @@ export class DeployEngine {
         DPDECK_REMOTE_DIR: remoteDir,
         DPDECK_PORT: profile.port || '',
       };
-      // 日志路径先算出来：启动前归档旧日志，否则 tail 会立刻读到上次的 "Started ..." 误判成功
-      const logPath = profile.log.path.startsWith('/')
-        ? profile.log.path
-        : path.posix.join(remoteDir, profile.log.path);
-      const rotated = await transport.rotateLog(logPath);
-      if (rotated) log('start', 'info', `旧日志已归档 → ${path.posix.basename(rotated)}`);
+      // 日志来源：
+      //   file   —— 跟踪应用自己的日志文件（应用自己写文件，如 logs/app.log）
+      //   output —— 跟踪启动命令自己的输出（脚本 restart/log 那种，输出进 boot.out）
+      const logSource = profile.log.source === 'output' ? 'output' : 'file';
+      const logPath =
+        logSource === 'output'
+          ? bootLog
+          : profile.log.path.startsWith('/')
+            ? profile.log.path
+            : path.posix.join(remoteDir, profile.log.path);
 
-      log('start', 'info', `执行 ${command}（工作目录 ${remoteDir}）`);
-      const st = await transport.start(remoteDir, command, {
+      if (logSource === 'output') {
+        await transport.run(
+          `mkdir -p ${shq(path.posix.dirname(bootLog))} && : > ${shq(bootLog)} 2>/dev/null || true`,
+          { signal }
+        );
+      } else {
+        // 归档旧日志：否则 tail 会立刻读到上次的 "Started ..." 误判成功
+        const rotated = await transport.rotateLog(logPath);
+        if (rotated) log('start', 'info', `旧日志已归档 → ${path.posix.basename(rotated)}`);
+      }
+
+      log('start', 'info', `执行 ${command}（工作目录 ${workDir}）`);
+      if (workDir !== remoteDir) log('start', 'info', `jar 目录 ${remoteDir} · 命令目录 ${workDir}`);
+      const st = await transport.start(workDir, command, {
         env: startEnv,
         signal,
-        bootLog: path.posix.join(remoteDir, 'logs', 'boot.out'),
+        bootLog,
       });
       // 启动脚本若写了 logs/app.pid，优先用它（比 $! 更准）
       const pidFromFile = await transport.readPidFile(path.posix.join(remoteDir, 'logs', 'app.pid'));
@@ -279,7 +300,7 @@ export class DeployEngine {
 
       // ---------- 7. 日志看护：日志没问题就关闭日志流 ----------
       store.phaseStart(run, 'watch');
-      log('watch', 'info', `跟踪日志 ${logPath} · 成功判定 /${profile.log.success}/ · 超时 ${profile.log.timeoutSec}s`);
+      log('watch', 'info', `${logSource === 'output' ? '跟踪命令输出' : '跟踪日志文件'} ${logPath} · 成功判定 /${profile.log.success}/ · 超时 ${profile.log.timeoutSec}s`);
       run.result.logPath = logPath;
 
       const watch = await this.watchStartup({

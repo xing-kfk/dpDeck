@@ -1191,3 +1191,29 @@ body {
 }
 .picker-foot .muted { font-family: var(--mono); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .picker-foot .spacer { flex: 1; }
+
+/* 最终命令预览 */
+.cmd-preview {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 7px;
+  background: rgba(53, 224, 161, 0.04);
+  font-size: 11.5px;
+  overflow-x: auto;
+}
+.cmd-preview .k {
+  flex-shrink: 0;
+  color: var(--muted-2);
+  font-size: 10.5px;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+.cmd-preview code {
+  font-family: var(--mono);
+  color: var(--accent);
+  white-space: nowrap;
+}

@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS targets (
   env           TEXT,
   branch        TEXT,
   remote_dir    TEXT,
+  work_dir      TEXT,
   script        TEXT,
   script_args   TEXT,
   port          INTEGER,
@@ -111,6 +112,10 @@ function migrate(db) {
   const cols = new Set(db.prepare('PRAGMA table_info(servers)').all().map((c) => c.name));
   if (!cols.has('password')) {
     db.exec('ALTER TABLE servers ADD COLUMN password TEXT');
+  }
+  const tcols = new Set(db.prepare('PRAGMA table_info(targets)').all().map((c) => c.name));
+  if (!tcols.has('work_dir')) {
+    db.exec('ALTER TABLE targets ADD COLUMN work_dir TEXT');
   }
 }
 
@@ -175,6 +180,7 @@ export function readAll(db) {
       env: r.env || '',
       branch: r.branch || '',
       remoteDir: r.remote_dir || '',
+      workDir: r.work_dir || '',
       script: r.script || '',
       scriptArgs: r.script_args || '',
       port: num(r.port),
@@ -261,8 +267,8 @@ export function writeAll(db, data) {
     );
 
     const insTarget = db.prepare(`INSERT INTO targets
-      (id, server_id, module_id, env, branch, remote_dir, script, script_args, port, artifact, keep_releases, layout, variables, extra, log, note, position)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      (id, server_id, module_id, env, branch, remote_dir, work_dir, script, script_args, port, artifact, keep_releases, layout, variables, extra, log, note, position)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     data.targets.forEach((t, i) =>
       insTarget.run(
         t.id,
@@ -271,6 +277,7 @@ export function writeAll(db, data) {
         t.env || null,
         t.branch || null,
         t.remoteDir || null,
+        t.workDir || null,
         t.script || null,
         t.scriptArgs || null,
         N(t.port),

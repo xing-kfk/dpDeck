@@ -153,7 +153,7 @@ export const TOOLS = [
     name: 'dpdeck_upsert_target',
     title: '新增/修改部署关系',
     description:
-      '把某个模块挂到某台服务器上：分支、远端目录、启动脚本、端口、日志判定。不传 id 就是新增。remoteDir 支持 {baseDir}/{env}/{module} 占位符。serverId/moduleId 可以传 id 也可以传名称。',
+      '把某个模块挂到某台服务器上：分支、jar 目录、命令执行目录、启动脚本与参数、端口、日志判定。不传 id 就是新增。remoteDir 支持 {baseDir}/{env}/{module} 占位符。serverId/moduleId 可以传 id 也可以传名称。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -162,10 +162,12 @@ export const TOOLS = [
         moduleId: { type: 'string', description: '模块 id 或名称' },
         env: { type: 'string', description: '环境分组，如 test' },
         branch: { type: 'string', description: '分支，留空/auto = 用仓库当前分支' },
-        remoteDir: { type: 'string', description: '远端目录，如 /data/apps/test/user-service' },
-        script: { type: 'string', description: '启动脚本，默认 ./start.sh' },
+        remoteDir: { type: 'string', description: 'jar 上传目录，如 /opt/app/bin/jar' },
+        workDir: { type: 'string', description: '执行启动脚本的目录，如 ../ 或 /opt/app/bin；留空 = jar 目录' },
+        script: { type: 'string', description: '启动脚本，如 ./38020_terminalCenter.sh，默认 ./start.sh' },
+        scriptArgs: { type: 'string', description: '脚本参数，如 restart log' },
         port: { type: 'number' },
-        log: { type: 'object', description: '{ path, success, failure, timeoutSec, graceSec }' },
+        log: { type: 'object', description: '{ source: file|output, path, success, failure, timeoutSec, graceSec }；output = 跟踪启动命令自己的输出' },
         variables: { type: 'object', description: '注入的环境变量' },
       },
       required: ['serverId', 'moduleId'],
