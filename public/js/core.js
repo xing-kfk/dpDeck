@@ -332,9 +332,9 @@ function renderFields(fields, vals, reflow, showErr) {
       </div>`;
     } else if (f.type === 'path' || f.picker) {
       input = `<div class="path-row">
-        <input type="text" data-key="${f.key}" value="${esc(v)}" placeholder="${esc(f.placeholder || '/path/to/code')}" />
-        <button type="button" class="mini" data-act="pickdir" title="调起系统自带的文件夹选择框">选择…</button>
-        <button type="button" class="mini" data-act="readpath">读取</button>
+        <input type="text" data-key="${f.key}" value="${esc(v)}" placeholder="${esc(f.placeholder || '/path/to/code')}"
+          title="选完或输入后回车即读取" />
+        <button type="button" class="mini" data-act="pickdir" title="选一个目录，选完自动读取">选择…</button>
       </div>
       <div class="inspect-box" data-inspect="${f.key}" hidden></div>`;
     } else if (f.type === 'branch') {
@@ -359,6 +359,21 @@ function renderFields(fields, vals, reflow, showErr) {
 
   // 有分支字段就先把真实分支灌进下拉
   if (fields.some((f) => f.type === 'branch')) setTimeout(() => loadBranchOptions(holder), 0);
+
+  // 路径字段：选完目录已经自动读；手填路径按回车也读一次（值没变就不重复请求）
+  const readPath = async (input) => {
+    const dir = String(input?.value || '').trim();
+    if (!dir || dir === input.dataset.readDir) return;
+    const ok = await fillFromInspect(holder, dir, showErr);
+    if (ok) input.dataset.readDir = dir; // 只在拿到结果后记住，失败还能重试
+  };
+  $$('.path-row input[data-key]', holder).forEach((input) => {
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      readPath(input);
+    });
+  });
 
   /** 列表型多选：刷新「已选 n / N」和全选框状态（只看没被筛选隐藏的） */
   const syncChecklist = (key) => {
@@ -423,47 +438,17 @@ function renderFields(fields, vals, reflow, showErr) {
       await loadBranchOptions(holder, { notify: true });
     }
     if (act === 'pickdir') {
-      const input = $('[data-key="path"]', holder);
+      const btn = e.target.closest('[data-act]');
+      const input = btn?.parentElement?.querySelector('input[data-key]') || $('[data-key="path"]', holder);
       const dir = await chooseDir({
         start: input?.value || window.__dpdeck?.config?.workspace || '',
-        btn: e.target.closest('[data-act]'),
+        btn,
       });
       if (!dir) return;
       if (input) input.value = dir;
-      await fillFromInspect(holder, dir, showErr);
+      const ok = await fillFromInspect(holder, dir, showErr);
+      if (ok && input) input.dataset.readDir = dir;
       return;
-    }
-    if (act === 'readpath') {
-      const dir = $('[data-key="path"]', holder)?.value;
-      if (!dir) return showErr?.('先填或选一个目录');
-      await fillFromInspect(holder, dir, showErr);
-      return;
-    }
-    if (act === 'checkpath') {
-      const path = $('[data-key="path"]', holder)?.value;
-      if (!path) return;
-      try {
-        const r = await api('/api/modules/inspect', { method: 'POST', body: { path } });
-        const el = $('[data-help="path"]', holder);
-        if (!el) return;
-        if (!r.exists) {
-          el.className = 'help bad';
-          el.textContent = `路径不存在：${r.absPath}`;
-        } else if (!r.isDir) {
-          el.className = 'help bad';
-          el.textContent = '这是一个文件，不是目录';
-        } else if (!r.gitRoot) {
-          el.className = 'help warn';
-          el.textContent = `目录存在，但不是 git 仓库（无法按分支打包）：${r.absPath}`;
-        } else {
-          el.className = 'help ok';
-          el.textContent = `✓ git 仓库根 ${shortPath(r.gitRoot)}${r.pom ? ` · ${r.pom.artifactId}` : ''}${
-            r.gradle ? ' · gradle' : ''
-          }`;
-        }
-      } catch (err) {
-        showErr?.(err.message);
-      }
     }
   });
 
@@ -568,7 +553,7 @@ export const MODULE_FIELDS = [
     full: true,
     picker: true,
     placeholder: '/Users/you/code/backend/user/user-service',
-    help: '点「选择…」调起系统文件夹选择框，或直接填绝对路径 / 相对代码根目录的路径（支持 ~），再点「读取」自动带出模块名、git 分支、构建方式',
+    help: '点「选择…」选目录，选完自动带出模块名、git 分支、构建方式；也可以直接填路径后按回车读取',
   },
   { key: 'repoRoot', label: 'git 仓库根', type: 'text', full: true, placeholder: '留空自动探测（向上找 .git）' },
   { type: 'section', label: '构建' },
@@ -688,7 +673,8 @@ export function TARGET_FIELDS({ servers, modules }) {
 
 /* ==================== 目录选择器 / 工程探测 ==================== */
 
-/** 读一个目录的工程信息，写进表单：自动填「空着的」字段，并把 git/pom 信息显示出来 */
+/** 读一个目录的工程信息，写进表单：自动填「空着的」字段，并把 git/pom 信息显示出来。
+ *  返回是否拿到了服务端结果（网络失败返回 false，方便调用方决定要不要重试） */
 async function fillFromInspect(holder, dir, showErr) {
   const box = $('[data-inspect="path"]', holder);
   const help = $('[data-help="path"]', holder);
@@ -707,14 +693,14 @@ async function fillFromInspect(holder, dir, showErr) {
     box.innerHTML = '';
     box.hidden = true;
     setHelp('bad', `读取失败：${e.message}`);
-    return;
+    return false;
   }
 
   if (!r.exists) {
     box.innerHTML = '';
     box.hidden = true;
     setHelp('bad', `路径不存在：${r.path}`);
-    return;
+    return true;
   }
 
   /** 只在字段为空时填，避免覆盖用户已经改过的值 */
@@ -801,6 +787,7 @@ async function fillFromInspect(holder, dir, showErr) {
   };
 
   setHelp('ok', `已读取：${shortPath(r.path)}${g ? ` · ${g.current}` : ''}${mv ? ` · ${mv.artifactId}` : ''}`);
+  return true;
 }
 
 /** 服务器侧目录浏览弹窗（浏览器拿不到本地绝对路径，所以自己列目录） */
@@ -907,10 +894,9 @@ export function chooseDir({ start = '', btn = null } = {}) {
       resolve(v);
     };
 
-    const old = btn?.textContent;
     if (btn) {
       btn.disabled = true;
-      btn.textContent = '等待选择…';
+      btn.setAttribute('aria-busy', 'true');
     }
     toast('已打开系统文件夹选择框，请在弹窗里选目录');
 
@@ -923,7 +909,7 @@ export function chooseDir({ start = '', btn = null } = {}) {
       } finally {
         if (btn) {
           btn.disabled = false;
-          btn.textContent = old;
+          btn.removeAttribute('aria-busy');
         }
       }
       if (r.ok && r.path) return done(r.path);

@@ -272,10 +272,9 @@ export async function scanCode() {
       <span class="muted">扫描目录</span>
       <div class="path-row">
         <input type="text" id="scanPath" value="${esc(def)}" placeholder="要扫描的目录绝对路径（可以是一堆仓库的父目录）"
-          title="默认是代码根目录（页头显示的那个），可以改成任意目录" />
-        <button class="mini" id="scanPick" title="调起系统自带的文件夹选择框">选择…</button>
+          title="默认是代码根目录（页头显示的那个）；改完按回车重新扫描" />
+        <button class="mini" id="scanPick" title="选一个目录，选完自动扫描">选择…</button>
       </div>
-      <button class="btn primary sm" id="scanGo">扫描</button>
       <button class="mini" id="impClose">收起</button>
     </div>
     <div id="scanResult"><span class="msg muted">扫描中…</span></div>`;
@@ -467,7 +466,6 @@ export async function scanCode() {
   };
 
   $('#impClose', box).onclick = () => box.remove();
-  $('#scanGo', box).onclick = () => run(pathEl.value.trim());
   pathEl.onkeydown = (e) => {
     if (e.key === 'Enter') run(pathEl.value.trim());
   };
