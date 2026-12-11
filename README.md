@@ -34,8 +34,8 @@ dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用
 node server.js --port 7788
 #   →  http://127.0.0.1:7788
 
-# 2. 想先空手摸一遍：生成离线演示环境（本地目录当服务器，不需要真 SSH）
-node demo/setup-demo.mjs
+# 2. 想先空手摸一遍：生成离线演示环境到 demo/（本地目录当服务器，不需要真 SSH）
+node scripts/gen-demo.mjs
 node server.js --config demo/dpdeck.demo.json --port 7789
 
 # 3. 自测（完全离线）
@@ -240,7 +240,7 @@ src/api.js             REST + SSE
 public/js/             core（表单引擎）/ state / deploy / pages / app
 mcp/dpdeck-mcp.js      MCP stdio server
 mcp/tools.js           工具定义（Web 与 MCP 共用）
-demo/                  离线演示环境生成器
+scripts/gen-demo.mjs   生成演示环境到 demo/（demo/ 整个目录不进 git）
 test/                  e2e + MCP 自测
 examples/              真实场景配置示例（dpdeck.example.json）
 ```

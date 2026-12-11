@@ -1,8 +1,11 @@
 /**
- * 生成一个可完全离线运行的演示环境（v2 数据模型）：
+ * 生成演示环境（v2 数据模型）。所有产物都写在 <项目根>/demo/，该目录不进 git。
+ *
+ *   node scripts/gen-demo.mjs
+ * 产物：
  *  - demo/workspace        一个多模块「单仓」：2 个正常服务 + 1 个启动失败的服务
- *  - demo/hosts/demo{,2}   模拟服务器目录（transport: local，不需要真 SSH）
- *  - demo/dpdeck.demo.json 三张表：servers / modules / targets
+ *  - demo/hosts/           模拟服务器目录（transport: local，不需要真 SSH）
+ *  - demo/dpdeck.demo.json 种子数据（三张表），首次启动会导入 demo/dpdeck.demo.db
  *
  * 用它可以在没有任何服务器的情况下完整跑通「打包 → 上传 → 启动 → 看日志 → 关流」。
  */
@@ -12,8 +15,10 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WS = path.join(__dirname, 'workspace');
-const HOSTS = path.join(__dirname, 'hosts');
+const ROOT = path.resolve(__dirname, '..');
+const DEMO = path.join(ROOT, 'demo'); // 生成物目录，整目录被 .gitignore 忽略
+const WS = path.join(DEMO, 'workspace');
+const HOSTS = path.join(DEMO, 'hosts');
 
 const POM = (artifactId, name, port) => `<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
@@ -84,11 +89,12 @@ const BUILD_CMD = (broken) =>
     : "echo '[INFO] compiling {module} on {branch}...'; sleep 1; mkdir -p {module}/target; echo 'jar: {module} {branch}' > {module}/target/$(basename {module})-1.0.0.jar; echo '[INFO] BUILD SUCCESS'";
 
 export function setupDemo({ quiet = false } = {}) {
+  fs.mkdirSync(DEMO, { recursive: true });
   fs.rmSync(WS, { recursive: true, force: true });
   fs.rmSync(HOSTS, { recursive: true, force: true });
   // 清掉旧库，保证演示从干净状态开始（首次启动会用 JSON 种子导入）
   for (const f of ['dpdeck.demo.db', 'dpdeck.demo.db-wal', 'dpdeck.demo.db-shm']) {
-    fs.rmSync(path.join(__dirname, f), { force: true });
+    fs.rmSync(path.join(DEMO, f), { force: true });
   }
   fs.mkdirSync(WS, { recursive: true });
   fs.mkdirSync(HOSTS, { recursive: true });
@@ -231,12 +237,12 @@ export function setupDemo({ quiet = false } = {}) {
     targets,
   };
 
-  fs.writeFileSync(path.join(__dirname, 'dpdeck.demo.json'), `${JSON.stringify(config, null, 2)}\n`);
+  fs.writeFileSync(path.join(DEMO, 'dpdeck.demo.json'), `${JSON.stringify(config, null, 2)}\n`);
 
   const info = {
     workspace: WS,
     hosts: HOSTS,
-    config: path.join(__dirname, 'dpdeck.demo.json'),
+    config: path.join(DEMO, 'dpdeck.demo.json'),
     branch: git('rev-parse', '--abbrev-ref', 'HEAD').trim(),
     branches: git('for-each-ref', '--format=%(refname:short)', 'refs/heads')
       .split('\n')
@@ -252,6 +258,7 @@ export function setupDemo({ quiet = false } = {}) {
     console.log(`  部署关系   ${targets.length} 条（test × 3 + staging × 1）`);
     console.log(`  分支       ${info.branches.join(', ')}（当前 ${info.branch}）`);
     console.log('\n启动: node server.js --config demo/dpdeck.demo.json --port 7789');
+    console.log('（demo/ 整个目录不进 git，随时可删可重建）');
   }
   return info;
 }

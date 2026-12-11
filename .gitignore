@@ -1,18 +1,16 @@
 node_modules/
-.dpdeck/
 
-# 本地数据库（配置共享请用「导出 JSON」）
+# 运行时数据
+.dpdeck/
 *.db
 *.db-wal
 *.db-shm
-demo/workspace/
-demo/hosts/
-demo/dpdeck.demo.json
-demo/dpdeck.demo.yaml
 *.log
-.DS_Store
 
-# 编辑器 / 工具本地目录
+# 演示环境：全部是 scripts/gen-demo.mjs 生成出来的，不进仓库
+demo/
+
+# 编辑器 / 系统
 .idea/
 .workbuddy/
-chromeshot*.png
+.DS_Store
