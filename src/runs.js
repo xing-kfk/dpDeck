@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { nowIso, shortId } from './util.js';
 
-export const PHASES = [
+const PHASES = [
   { key: 'resolve', label: '解析配置' },
   { key: 'source', label: '检出分支' },
   { key: 'build', label: '打包' },

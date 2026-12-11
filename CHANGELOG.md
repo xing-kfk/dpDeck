@@ -2,10 +2,12 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
 
-> 版本策略：**1.0 为正式版**。0.x 期间不按单次改动升号 —— 日常改动都记在 `Unreleased` 下，
+> 版本策略：**1.0 为正式版**。0.x 期间不按单次改动升号 —— 日常改动先记在 `Unreleased`，
 > 到里程碑（或明确说要发版）时再统一挪到对应版本。
 
-## Unreleased
+## 0.9.0 · 2026-12-11
+
+发版前的收尾：启动日志按模块隔离、发包详情自动收起、页面不再铺历史卡片，外加一轮死代码清理。
 
 ### 新增
 
@@ -29,7 +31,7 @@
 
 - **打开页面不再铺历史发包详情**：首屏只接「还在跑」的部署，已结束的卡片不再从最近 30 分钟里翻出来
   - 轮询接入外部部署（MCP / AI / 别的标签页）保持有效，但以「打开页面的时刻」为界，只接之后新建的 run
-  - 旧记录统一去「历史」页看
+  - 首屏这一条不受 30 分钟窗口限制：跑得久的部署（超过半小时）也会接上；旧记录统一去「历史」页看
 
 - **启动输出按模块分开落盘**：`logs/boot.out` 改成 `logs/dpdeck-<模块名>.out`，pid 文件同样改成 `logs/dpdeck-<模块名>.launcher.pid`
   - 原来同一个远端目录下所有模块共用一个 `boot.out`：并发部署时互相清空、还会把别的模块的启动日志混进来，
@@ -37,6 +39,14 @@
   - 现在每个模块一个文件，互不影响；`output` 型日志的看护结束（成功/失败/超时/取消）后会把脚本里那个常驻
     `tail -f` 收掉 —— 之前每部署一次就多留一个写手，同一条日志会被写进 N 份，进程也一直堆着
   - 启动前会先收掉该服务上一次留下的日志流，避免重复写和串台
+
+### 移除
+
+- **代码清理**（无行为变化）
+  - 删掉 `store.js` 里与 `src/paths.js` 重复、且无人引用的 `DATA_DIR` / `DB_FILE` / `SEED_FILES`
+  - 只在模块内部用的函数不再对外 `export`：`util` 的 `makeLineBuffer` / `killTree`、`runs` 的 `PHASES`、
+    `git` 的 `worktreeRoot`、`secret` 的 `getKey` / `isEncrypted` / `secretKeyFile`
+  - 删 worktree 后顺手收掉 `<data>/worktrees/<仓库>-<hash>` 空壳目录（rmdir 失败就留着，不会删到在用目录）
 
 ## 0.8.0 · 2026-12-11
 
@@ -67,10 +77,6 @@
 - 旧位置已彻底清理：`~/.dpdeck/`（secret.key / state / server.json）和项目同级 `dpdeck-worktrees/` 都不再存在，也不会被重新创建；`secret.js` 仍保留读 `~/.dpdeck/secret.key` 的兼容分支，方便别的机器上的旧包
 - 删除 `examples/dpdeck.example.json`（纯文档样例，代码零依赖；页面默认值来自 `src/config.js` 的 `GLOBAL_DEFAULTS`）
 - README 重写精简：合并重复的「数据目录 / 数据存在哪」两节、界面说明改成速查表、worktree 路径等过期描述一并修正
-
-### 计划中
-
-- 接入多台真实服务器、更多模块（已用 driver-center/5.2.x + 192.168.20.142 跑通单机全链路）
 
 ---
 
@@ -267,3 +273,10 @@
 - 日志看护：`tail -F` + `success` / `failure` 正则，命中成功后观察 `graceSec` 再**主动关闭日志流**
 - 零依赖 stdio MCP server：`list_profiles` / `deploy` / `wait_run` / `run_logs` / `cancel_run` 等
 - 零 npm 依赖：原生 Node http + vanilla ESM 前端，无构建步骤
+
+---
+
+## 计划
+
+- 接入多台真实服务器、更多模块沉淀成模板（已用 driver-center/5.2.x + 192.168.20.142 跑通单机全链路）
+- 1.0 前补齐：`keepReleases` 落地或移除、上传断点续传可选

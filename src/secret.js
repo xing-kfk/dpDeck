@@ -31,10 +31,6 @@ export function setSecretDir(dir) {
   return keyFile;
 }
 
-export function secretKeyFile() {
-  return keyFile;
-}
-
 function parseKey(raw) {
   const s = String(raw || '').trim();
   if (!s) return null;
@@ -46,7 +42,7 @@ function parseKey(raw) {
 }
 
 /** 取密钥；首次使用时生成并落盘 */
-export function getKey() {
+function getKey() {
   if (cachedKey) return cachedKey;
   const fromEnv = parseKey(process.env.DPDECK_SECRET_KEY);
   if (fromEnv) return (cachedKey = fromEnv);
@@ -78,7 +74,7 @@ export function getKey() {
   return (cachedKey = key);
 }
 
-export function isEncrypted(value) {
+function isEncrypted(value) {
   return String(value || '').startsWith(PREFIX);
 }
 

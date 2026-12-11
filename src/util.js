@@ -37,7 +37,7 @@ export function fmtMs(ms) {
 }
 
 /** 单行尾缓冲：把 chunk 拆成完整行，返回 [lines, restBuffer] */
-export function makeLineBuffer() {
+function makeLineBuffer() {
   let buf = '';
   return {
     push(chunk) {
@@ -158,7 +158,7 @@ export async function exec(cmd, args = [], opts = {}) {
   return done;
 }
 
-export function killTree(child) {
+function killTree(child) {
   if (!child || child.killed) return;
   try {
     if (process.platform !== 'win32' && child.pid) process.kill(-child.pid, 'SIGTERM');

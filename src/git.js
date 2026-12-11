@@ -20,7 +20,7 @@ export function setWorktreeRoot(dir) {
   return worktreeRoot();
 }
 
-export function worktreeRoot() {
+function worktreeRoot() {
   const env = process.env.DPDECK_WORKTREE_ROOT;
   if (env) return path.resolve(env);
   if (overrideRoot) return overrideRoot;
@@ -44,6 +44,20 @@ function isManaged(dir) {
   const root = path.resolve(worktreeRoot());
   const target = path.resolve(dir);
   return target.startsWith(root + path.sep);
+}
+
+/**
+ * 删完 worktree 后顺手收掉 `<root>/<仓库>` 这层空壳。
+ * rmdir 只在目录为空时成功，所以还在用（同仓库别的分支）时不会被删。
+ */
+function pruneEmptyRepoDir(dir) {
+  const parent = path.dirname(path.resolve(dir));
+  if (parent === path.resolve(worktreeRoot())) return;
+  try {
+    fs.rmdirSync(parent);
+  } catch {
+    /* 非空 / 不存在，都无所谓 */
+  }
 }
 
 async function git(workspace, args, opts = {}) {
@@ -201,6 +215,8 @@ export async function removeWorktree(repoRoot, dir, { onLine, silent } = {}) {
     }
   }
   await git(repoRoot, ['worktree', 'prune']);
+  // 目录确实没了才收空壳，删不掉（还在被 build 占用）就留着下次再清
+  if (!fs.existsSync(dir)) pruneEmptyRepoDir(dir);
   if (!silent) onLine?.('info', `已删除 worktree: ${dir}`);
   return true;
 }

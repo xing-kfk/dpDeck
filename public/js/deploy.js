@@ -294,7 +294,8 @@ export function startBatch(runIds, runs) {
  * 返回本轮新增的 run 列表（已存在的、被手动关掉的都跳过）。
  */
 export function restoreRuns(runs, { limit = 8, onlyRunning = false, since = 0 } = {}) {
-  const cutoff = Date.now() - RESTORE_WINDOW_MS;
+  // 首屏只看「还在跑」，跑多久都该接上；轮询/恢复历史才受 30 分钟窗口限制
+  const cutoff = onlyRunning ? 0 : Date.now() - RESTORE_WINDOW_MS;
   const recent = (runs || [])
     .filter((r) => r && r.id && !S.cardMap.has(r.id) && !S.dismissed.has(r.id))
     .filter((r) => {

@@ -26,10 +26,6 @@ import {
   template,
 } from './config.js';
 
-/** 库为空时自动找的种子文件（data/config/dpdeck.json 优先，兼容项目根的 dpdeck.json） */
-export const SEED_FILES = ['dpdeck.json'];
-export const DB_FILE = 'dpdeck.db';
-
 const slug = (s) =>
   String(s || '')
     .trim()
@@ -54,8 +50,6 @@ function pick(obj, keys) {
  * data 目录默认是「当前目录下的 data/」，可用 --data-dir 或 DPDECK_DATA_DIR 改。
  * 代码在哪由数据库里的 modules.path 决定，跟这个目录无关。
  */
-export const DATA_DIR = 'data';
-
 function resolvePaths(file, layout, baseDir) {
   const abs = file ? expandHome(file, baseDir) : null;
   if (abs && /\.(db|sqlite|sqlite3)$/i.test(abs)) {
