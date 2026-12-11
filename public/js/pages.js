@@ -12,6 +12,7 @@ import {
   fmtTime,
   STATUS_TEXT,
   STATUS_CLASS,
+  TERMINAL,
   SERVER_FIELDS,
   MODULE_FIELDS,
   TARGET_FIELDS,
@@ -761,6 +762,8 @@ export async function bulkTarget() {
 }
 
 /* ==================== 历史 ==================== */
+let historyTimer = null;
+
 export async function renderHistoryPage() {
   const tbody = $('#historyTable tbody');
   try {
@@ -772,12 +775,25 @@ export async function renderHistoryPage() {
 
     // 落盘历史（只有摘要）+ 被关掉的进度存档（有完整现场）合并，按 id 去重
     const byId = new Map();
-    for (const h of history) byId.set(h.id, { ...h });
+    for (const h of history) {
+      const cur = byId.get(h.id);
+      // 同一个 run 可能落盘多条，保留更晚的那条
+      if (!cur || String(h.finishedAt || h.createdAt || '') >= String(cur.finishedAt || cur.createdAt || '')) {
+        byId.set(h.id, { ...h });
+      }
+    }
     for (const a of archived || []) {
       const cur = byId.get(a.id);
       if (cur) {
         cur.hasDetail = !!a.hasDetail;
         cur.archivedAt = a.archivedAt;
+        cur.interrupted = !!a.interrupted;
+        // 存档里是实时状态（部署还在后台跑）时，以存档为准，别显示过期的
+        if (a.live) {
+          cur.status = a.status;
+          cur.durationMs = a.durationMs;
+          cur.summary = a.result?.summary || cur.summary || '';
+        }
       } else {
         byId.set(a.id, {
           id: a.id,
@@ -791,12 +807,15 @@ export async function renderHistoryPage() {
           error: a.error,
           hasDetail: !!a.hasDetail,
           archivedAt: a.archivedAt,
+          interrupted: !!a.interrupted,
+          live: !!a.live,
         });
       }
     }
     const rows = [...byId.values()].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 
     if (!rows.length) {
+      clearTimeout(historyTimer);
       tbody.innerHTML = '<tr class="empty-row"><td colspan="8">还没有部署记录</td></tr>';
       return;
     }
@@ -804,7 +823,9 @@ export async function renderHistoryPage() {
       .map(
         (h) => `<tr data-id="${esc(h.id || '')}">
         <td class="mono">${esc(fmtTime(h.createdAt))}</td>
-        <td>${esc(h.service)}${h.archivedAt ? ' <span class="badge" title="这条进度是在页面上被关掉的">已关闭</span>' : ''}</td>
+        <td>${esc(h.service)}${h.archivedAt ? ' <span class="badge" title="这条进度是在页面上被关掉的">已关闭</span>' : ''}${
+          h.live ? ' <span class="badge warn" title="部署仍在后台执行，跑完后这里会自动更新">后台执行中</span>' : ''
+        }${h.interrupted ? ' <span class="badge warn" title="服务重启过，这次部署没有继续执行">已中断</span>' : ''}</td>
         <td>${esc(h.env || '—')}</td>
         <td class="mono">${esc(h.branch || '')}</td>
         <td><span class="pill ${STATUS_CLASS[h.status] || 'idle'}">${STATUS_TEXT[h.status] || h.status}</span></td>
@@ -814,6 +835,13 @@ export async function renderHistoryPage() {
       </tr>`
       )
       .join('');
+
+    // 还有「被关掉但仍在后台跑」的记录时定时刷新，跑完自动变成最终结果。
+    // 详情展开中不刷新，免得把展开的日志收掉。
+    clearTimeout(historyTimer);
+    if (rows.some((r) => !TERMINAL.has(r.status)) && !tbody.querySelector('.detail-row')) {
+      historyTimer = setTimeout(() => renderHistoryPage(), 3000);
+    }
 
     tbody.onclick = async (e) => {
       const btn = e.target.closest('[data-act="detail"]');
@@ -837,6 +865,9 @@ export async function renderHistoryPage() {
             <div class="hd-head">
               <span class="mono">${esc(run.id)}</span>
               <span>${esc(run.label || run.service || '')} · ${esc(run.branch || '')}</span>
+              <span class="pill ${STATUS_CLASS[run.status] || 'idle'}">${STATUS_TEXT[run.status] || run.status}</span>
+              ${run.live ? '<span class="badge warn">后台执行中，日志还在增长</span>' : ''}
+              ${run.interrupted ? '<span class="badge warn">服务重启，已中断</span>' : ''}
               <span class="muted">关闭于 ${esc(fmtTime(run.archivedAt))}</span>
             </div>
             <div class="hd-phases">${(run.phases || [])
@@ -857,6 +888,7 @@ export async function renderHistoryPage() {
       }
     };
   } catch (e) {
+    clearTimeout(historyTimer);
     tbody.innerHTML = `<tr class="empty-row"><td colspan="8">读取失败：${esc(e.message)}</td></tr>`;
   }
 }
