@@ -8,6 +8,7 @@ export const S = {
   runs: new Map(),
   cardMap: new Map(),
   streams: new Map(),
+  dismissed: new Set(), // 手动关掉的 run，轮询别再把它捞回来
   batch: null,
   selected: new Set(),
   envFilter: 'ALL',

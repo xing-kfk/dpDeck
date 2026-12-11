@@ -1,7 +1,7 @@
 /* 壳层：路由、启动、全局刷新 */
 import { $, $$, api, esc, toast } from './core.js';
 import { S, refresh } from './state.js';
-import { renderDeployPage, bindDeployPage, tickDurations, restoreRuns } from './deploy.js';
+import { renderDeployPage, bindDeployPage, tickDurations, restoreRuns, startRunWatcher } from './deploy.js';
 import * as pages from './pages.js';
 
 let booted = false;
@@ -28,6 +28,8 @@ async function boot() {
   pollHealth();
   setInterval(pollHealth, 20000);
   setInterval(tickDurations, 500);
+  // AI / MCP / 别的标签页发起的部署：轮询接进来，卡片自带 SSE 实时日志
+  startRunWatcher();
 }
 
 function bindButtons() {

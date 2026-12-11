@@ -20,6 +20,9 @@ import { S, targets, serverById, moduleById, envList } from './state.js';
 const branchCache = new Map(); // moduleId -> {branches, current}
 let refreshTimer = null;
 
+/** 这么久的 run 才值得恢复到页面上（跟历史保留期无关，纯页面显示窗口） */
+const RESTORE_WINDOW_MS = 30 * 60 * 1000;
+
 /* ==================== 列表 ==================== */
 export function renderDeployPage() {
   renderFilters();
@@ -280,21 +283,71 @@ export function startBatch(runIds, runs) {
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
-export function restoreRuns(runs) {
-  const cutoff = Date.now() - 30 * 60 * 1000;
+/**
+ * 把还没上过页面的 run 接成进度卡片（带 SSE 实时日志）。
+ * - 首次进入页面用它恢复最近 30 分钟的现场
+ * - 轮询器也用它：AI / MCP / 另一个标签页发起的部署，这里能自动「长」出卡片
+ * 返回本轮新增的 run 列表（已存在的、被手动关掉的都跳过）。
+ */
+export function restoreRuns(runs, { limit = 8 } = {}) {
+  const cutoff = Date.now() - RESTORE_WINDOW_MS;
   const recent = (runs || [])
-    .filter((r) => new Date(r.createdAt).getTime() > cutoff)
-    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))
-    .slice(-8);
-  if (!recent.length) return;
+    .filter((r) => r && r.id && !S.cardMap.has(r.id) && !S.dismissed.has(r.id))
+    .filter((r) => new Date(r.createdAt || r.startedAt || 0).getTime() > cutoff)
+    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt || a.startedAt))
+    .slice(-limit);
   const box = $('#runs');
+  if (!recent.length || !box) return [];
   for (const r of recent) {
-    if (S.cardMap.has(r.id)) continue;
     S.runs.set(r.id, r);
     const { root } = createRunCard(r);
     box.appendChild(root);
     connectStream(r.id);
   }
+  updateRunsDock();
+  return recent;
+}
+
+/* ==================== 外部发起的部署：轮询接入 ==================== */
+let watchTimer = null;
+let watchBusy = false;
+
+/**
+ * 页面自己发起的部署会走 startBatch 立刻出卡片，但 AI / MCP / 别的标签页
+ * 直接打 /api/deploy 时，这条 run 页面完全不知道 —— 这里每 5s 轻量拉一次
+ * /api/runs，发现新面孔就用 restoreRuns 接进来（SSE 负责后续实时日志）。
+ */
+export function startRunWatcher(intervalMs = 5000) {
+  if (watchTimer) return watchTimer;
+  const tick = async () => {
+    if (document.hidden || watchBusy) return; // 后台标签页不打扰服务
+    watchBusy = true;
+    try {
+      const { runs } = await api('/api/runs?limit=20');
+      const added = restoreRuns(runs);
+      if (added.length) {
+        const who = added.map((r) => `${r.label || r.service} @ ${r.envLabel || r.env || '-'}`).join('、');
+        toast(`发现 ${added.length} 条外部发起的部署，已接入实时日志：${who}`, 'ok');
+        // 让「上次结果」那列也跟上
+        renderTargetRows();
+      }
+    } catch {
+      /* 服务抖动/重启期间失败就算了，下一轮自然补上 */
+    } finally {
+      watchBusy = false;
+    }
+  };
+  watchTimer = setInterval(tick, intervalMs);
+  // 切回前台立刻补一次，别等下一个 5s
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) tick();
+  });
+  return watchTimer;
+}
+
+export function stopRunWatcher() {
+  if (watchTimer) clearInterval(watchTimer);
+  watchTimer = null;
 }
 
 function createRunCard(run) {
@@ -565,6 +618,7 @@ async function closeRun(runId) {
     }
     card.refs.root.remove();
     S.cardMap.delete(runId);
+    S.dismissed.add(runId); // 关掉就是不要了，轮询别再捞回来
     updateRunsDock();
     toast(r.hasDetail ? '已关闭，可在「历史」页查看详细日志' : '已关闭（已完成，只留一条摘要）', 'ok');
   } catch (e) {
