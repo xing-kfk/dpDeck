@@ -6,6 +6,7 @@ import {
   esc,
   toast,
   openDrawer,
+  chooseDir,
   shortPath,
   fmtMs,
   fmtTime,
@@ -140,12 +141,15 @@ export async function editServer(id) {
 export function renderModulesPage() {
   const panel = $('#modulePanel');
   const list = modules();
+  // 扫描面板是「活」的：列表重绘后要把它原样放回去，别把用户正在用的扫描结果冲掉
+  const scanBox = $('#scanBox', panel);
   if (!list.length) {
     panel.innerHTML = emptyCta('还没有代码模块', '每个后台模块登记一次本地代码路径，dpDeck 才知道去哪里打包。', [
-      '1. 点「扫描代码目录」自动发现 Maven 模块',
+      '1. 点「扫描仓库批量导入」，选一个目录自动发现 Maven/Gradle 模块',
       '2. 或手动新增，填本地路径',
       '3. 产物 glob 一般填 target/*.jar',
     ]);
+    if (scanBox) panel.prepend(scanBox);
     return;
   }
   panel.innerHTML = `
@@ -175,6 +179,7 @@ export function renderModulesPage() {
           .join('')}
       </tbody>
     </table></div>`;
+  if (scanBox) panel.prepend(scanBox);
 
   panel.onclick = async (e) => {
     const btn = e.target.closest('[data-act]');
@@ -246,56 +251,132 @@ export async function editModule(id) {
 }
 
 export async function scanCode() {
-  const workspace = S.config?.workspace || '';
-  const r = await api(`/api/scan?path=${encodeURIComponent(workspace)}`);
-  if (r.error) return toast(r.error, 'err');
-  if (!r.modules?.length) return toast('这个目录下没找到 Maven/Gradle 模块', 'err');
+  const panel = $('#modulePanel');
+  const opened = $('#scanBox', panel);
+  if (opened) {
+    opened.scrollIntoView({ block: 'nearest' });
+    $('#scanPath', opened)?.focus();
+    return;
+  }
 
-  const pending = r.modules.filter((m) => !m.imported);
+  const def = S.config?.workspace || '';
   const box = document.createElement('div');
   box.className = 'scan-box';
+  box.id = 'scanBox';
   box.innerHTML = `<div class="row">
-      <span class="muted">在 ${esc(shortPath(r.root))} 找到 ${r.modules.length} 个模块</span>
-      ${pending.length ? `<button class="btn primary sm" id="impAll">导入 ${pending.length} 个</button>` : ''}
+      <span class="muted">扫描目录</span>
+      <div class="path-row">
+        <input type="text" id="scanPath" value="${esc(def)}" placeholder="要扫描的仓库/目录绝对路径"
+          title="默认是代码根目录（页头显示的那个），可以改成任意目录" />
+        <button class="mini" id="scanPick" title="调起系统自带的文件夹选择框">选择…</button>
+      </div>
+      <button class="btn primary sm" id="scanGo">扫描</button>
       <button class="mini" id="impClose">收起</button>
     </div>
-    <div class="scan-list">${r.modules
-      .map(
-        (m) =>
-          `<span class="scan-item ${m.imported ? 'imported' : ''}" data-path="${esc(m.path)}" data-name="${esc(m.artifactId)}">${esc(
-            m.rel || m.artifactId
-          )}${m.imported ? ' · 已存在' : ''}</span>`
-      )
-      .join('')}</div>`;
-  const panel = $('#modulePanel');
+    <div id="scanResult"><span class="msg muted">扫描中…</span></div>`;
   panel.prepend(box);
 
-  $('#impClose', box).onclick = () => box.remove();
+  const pathEl = $('#scanPath', box);
+  const res = $('#scanResult', box);
+  let mods = []; // 最近一次扫描结果
+  let root = '';
+  const justImported = new Set(); // 本次会话里刚导入的（服务端标记要等下次扫描才更新）
+
+  const pendingOf = () => mods.filter((m) => !m.imported && !justImported.has(m.path));
+
   const imp = async (list, btn) => {
+    if (!list.length) return;
     btn.disabled = true;
+    const old = btn.textContent;
     btn.textContent = '导入中…';
-    for (const m of list) {
-      await api('/api/modules', {
-        method: 'POST',
-        body: {
-          name: m.artifactId,
-          label: m.name || m.artifactId,
-          path: m.path,
-          artifact: 'target/*.jar',
-          build: { tool: m.packaging === 'gradle' ? 'gradle' : 'maven', args: ['-DskipTests'], command: '' },
-        },
-      });
+    try {
+      for (const m of list) {
+        await api('/api/modules', {
+          method: 'POST',
+          body: {
+            name: m.artifactId,
+            label: m.name || m.artifactId,
+            path: m.path,
+            artifact: 'target/*.jar',
+            build: { tool: m.packaging === 'gradle' ? 'gradle' : 'maven', args: ['-DskipTests'], command: '' },
+          },
+        });
+      }
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = old;
+      return toast(e.message, 'err');
     }
+    list.forEach((m) => justImported.add(m.path));
     toast(`已导入 ${list.length} 个模块`, 'ok');
-    changed();
+    paintResult();
+    changed(); // 列表重绘时会把这个扫描面板原样放回去
   };
-  const impAllBtn = $('#impAll', box);
-  if (impAllBtn) impAllBtn.onclick = () => imp(pending, impAllBtn);
-  $$('.scan-item', box).forEach((chip) => {
-    if (chip.classList.contains('imported')) return;
-    chip.onclick = () =>
-      imp([{ artifactId: chip.dataset.name, name: chip.dataset.name, path: chip.dataset.path, packaging: 'maven' }], chip);
-  });
+
+  const paintResult = () => {
+    const pending = pendingOf();
+    res.innerHTML = `<div class="row">
+        <span class="muted">在 ${esc(shortPath(root))} 找到 ${mods.length} 个模块${
+          pending.length ? `，${pending.length} 个可导入` : '（都已导入）'
+        }</span>
+        ${pending.length ? `<button class="btn primary sm" id="impAll">导入 ${pending.length} 个</button>` : ''}
+      </div>
+      <div class="scan-list">${mods
+        .map((m) => {
+          const done = m.imported || justImported.has(m.path);
+          return `<span class="scan-item ${done ? 'imported' : ''}" data-path="${esc(m.path)}">${esc(
+            m.rel || m.artifactId
+          )}${done ? ' · 已存在' : ''}</span>`;
+        })
+        .join('')}</div>`;
+    const all = $('#impAll', res);
+    if (all) all.onclick = () => imp(pending, all);
+    $$('.scan-item:not(.imported)', res).forEach((chip) => {
+      const m = mods.find((x) => x.path === chip.dataset.path);
+      if (m) chip.onclick = () => imp([m], chip);
+    });
+  };
+
+  const run = async (dir) => {
+    if (!dir) {
+      res.innerHTML = '<span class="msg muted">先填或选一个目录</span>';
+      return;
+    }
+    res.innerHTML = '<span class="msg muted">扫描中…</span>';
+    let r;
+    try {
+      r = await api(`/api/scan?path=${encodeURIComponent(dir)}`);
+    } catch (e) {
+      res.innerHTML = `<span class="msg bad">${esc(e.message)}</span>`;
+      return;
+    }
+    if (r.error) {
+      res.innerHTML = `<span class="msg bad">${esc(r.error)}</span>`;
+      return;
+    }
+    if (!r.modules?.length) {
+      res.innerHTML = `<span class="msg muted">${esc(shortPath(r.root || dir))} 下没找到 Maven/Gradle 模块</span>`;
+      return;
+    }
+    mods = r.modules;
+    root = r.root || dir;
+    justImported.clear();
+    paintResult();
+  };
+
+  $('#impClose', box).onclick = () => box.remove();
+  $('#scanGo', box).onclick = () => run(pathEl.value.trim());
+  pathEl.onkeydown = (e) => {
+    if (e.key === 'Enter') run(pathEl.value.trim());
+  };
+  $('#scanPick', box).onclick = async (e) => {
+    const dir = await chooseDir({ start: pathEl.value.trim() || def, btn: e.currentTarget });
+    if (!dir) return;
+    pathEl.value = dir;
+    await run(dir);
+  };
+
+  await run(def);
 }
 
 /* ==================== 部署关系 ==================== */
