@@ -288,15 +288,21 @@ export function startBatch(runIds, runs) {
 
 /**
  * 把还没上过页面的 run 接成进度卡片（带 SSE 实时日志）。
- * - 首次进入页面用它恢复最近 30 分钟的现场
- * - 轮询器也用它：AI / MCP / 另一个标签页发起的部署，这里能自动「长」出卡片
+ * - 首次进入页面：只接「还在跑」的（onlyRunning），已完成的不再翻出来 —— 那是「历史」页的事
+ * - 轮询器也用它：AI / MCP / 另一个标签页发起的部署，这里能自动「长」出卡片（since = 打开页面的时刻，
+ *   只收之后新建的 run，不会把开页前那半小时的旧卡又铺一遍）
  * 返回本轮新增的 run 列表（已存在的、被手动关掉的都跳过）。
  */
-export function restoreRuns(runs, { limit = 8 } = {}) {
+export function restoreRuns(runs, { limit = 8, onlyRunning = false, since = 0 } = {}) {
   const cutoff = Date.now() - RESTORE_WINDOW_MS;
   const recent = (runs || [])
     .filter((r) => r && r.id && !S.cardMap.has(r.id) && !S.dismissed.has(r.id))
-    .filter((r) => new Date(r.createdAt || r.startedAt || 0).getTime() > cutoff)
+    .filter((r) => {
+      const t = new Date(r.createdAt || r.startedAt || 0).getTime();
+      if (!(t > cutoff)) return false;
+      if (since && !(t > since)) return false;
+      return onlyRunning ? !TERMINAL.has(r.status) : true;
+    })
     .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt || a.startedAt))
     .slice(-limit);
   const box = $('#runs');
@@ -322,12 +328,14 @@ let watchBusy = false;
  */
 export function startRunWatcher(intervalMs = 5000) {
   if (watchTimer) return watchTimer;
+  // 以「页面打开的时刻」为界：只接这时候之后新建的 run，开页前的旧卡不再翻出来
+  const since = Date.now();
   const tick = async () => {
     if (document.hidden || watchBusy) return; // 后台标签页不打扰服务
     watchBusy = true;
     try {
       const { runs } = await api('/api/runs?limit=20');
-      const added = restoreRuns(runs);
+      const added = restoreRuns(runs, { since });
       if (added.length) {
         const who = added.map((r) => `${r.label || r.service} @ ${r.envLabel || r.env || '-'}`).join('、');
         toast(`发现 ${added.length} 条外部发起的部署，已接入实时日志：${who}`, 'ok');

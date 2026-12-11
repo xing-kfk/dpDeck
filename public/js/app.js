@@ -79,7 +79,7 @@ async function load({ first = false, keepRuns = false } = {}) {
   const b = await refresh();
   renderTop();
   renderCurrent({ fresh: !keepRuns });
-  if (first) restoreRuns(b.runs);
+  if (first) restoreRuns(b.runs, { onlyRunning: true });
 }
 
 function renderTop() {
