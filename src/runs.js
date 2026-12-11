@@ -154,7 +154,8 @@ export class RunStore {
     if (error) run.error = error;
     if (status !== 'running') {
       const last = run.phases.filter((p) => p.status === 'running');
-      for (const p of last) this.phaseDone(run, p.key, { status: status === 'success' ? 'done' : 'failed', detail: error?.slice?.(0, 200) });
+      const phaseStatus = status === 'success' ? 'done' : status === 'canceled' ? 'skipped' : 'failed';
+      for (const p of last) this.phaseDone(run, p.key, { status: phaseStatus, detail: status === 'canceled' ? '已取消' : error?.slice?.(0, 200) });
       const donePhase = run.phases.find((p) => p.key === 'done');
       if (donePhase && donePhase.status === 'pending') {
         donePhase.status = status === 'success' ? 'done' : status === 'canceled' ? 'skipped' : 'failed';

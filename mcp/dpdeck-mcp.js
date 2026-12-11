@@ -216,7 +216,8 @@ async function toolDeploy(args = {}) {
       } · ${r.summary || r.error || ''}${r.pid ? ` · pid ${r.pid}` : ''}`
     );
   }
-  const failed = (w.runs || []).filter((r) => r.status !== 'success');
+  // 取消/跳过不算失败，不再往「失败详情」里塞日志
+  const failed = (w.runs || []).filter((r) => r.status !== 'success' && r.status !== 'canceled' && r.status !== 'skipped');
   if (failed.length) {
     lines.push('', '失败详情（最后 18 行）：');
     for (const r of failed) {

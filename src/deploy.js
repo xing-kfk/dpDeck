@@ -489,12 +489,20 @@ export class DeployEngine {
       throw new Error(`启动失败：${watch.failure || watch.lastLine || '日志出现异常'}`);
     } catch (e) {
       const msg = e?.message || String(e);
-      store.log(run, run.phase, 'error', `✖ ${msg}`);
-      const status = abort.signal.aborted ? 'canceled' : /超时/.test(msg) ? 'timeout' : 'failed';
+      // 用户点了取消：状态、摘要、日志都不能再显示成「启动失败」
+      const canceled = abort.signal.aborted;
+      const phaseLabel = run.phases.find((p) => p.key === run.phase)?.label || '';
+      const summary = canceled ? `已取消${phaseLabel ? `（${phaseLabel}阶段）` : ''}` : msg;
+      store.log(run, run.phase, canceled ? 'warn' : 'error', `✖ ${summary}`);
+      const status = canceled ? 'canceled' : /超时/.test(msg) ? 'timeout' : 'failed';
       const lastLines = run.log.slice(-25).map((l) => l.text);
-      store.finish(run, status, { summary: msg, tail: lastLines, pid: run.result.pid || null }, msg);
+      store.finish(run, status, { summary, tail: lastLines, pid: run.result.pid || null }, canceled ? null : msg);
     } finally {
       handle.tail?.stop?.();
+      // 看护结束就把脚本那边的 tail 收掉，别让它一直挂着往 dpdeck-<服务>.out 里写
+      if (logStreamPidFile) {
+        await transport?.stopLogStream(logStreamPidFile).catch(() => false);
+      }
       this.active.delete(run.id);
       // 产物快照用完就删（不是原文件才删）
       if (builtArtifact && builtArtifact.file !== builtArtifact.source) {
