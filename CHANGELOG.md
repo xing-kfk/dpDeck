@@ -7,6 +7,16 @@
 
 ## Unreleased
 
+### 修改
+
+- **运行时数据统一到 `data/`**：数据库、配置快照、部署历史、密钥、worktree、`server.json`、MCP 日志全部收进 `<当前目录>/data/`（可用 `--data-dir` 或 `DPDECK_DATA_DIR` 改），不再散落在项目 `.dpdeck/`、`~/.dpdeck/state/<repo>/`、项目同级 `dpdeck-worktrees/` 三处
+  - 目录分层：`db/`、`config/`、`history/{runs}`、`worktrees/`、`server.json`、`secret.key`、`demo/`
+  - 新增 `src/paths.js` 统一解析布局，其余模块只从这里取路径
+  - `--config x.json` 的库改落 `data/db/x.db`（原来落到种子同目录），库里不再往回写文件
+  - 旧密钥 `~/.dpdeck/secret.key` 会在首次启动时**自动复制**进 `data/`，已有密文继续能解
+  - `server.json` 改为按数据目录存放，多实例（7788 / 7789）不再互相覆盖，MCP 能找到对应实例
+- 演示环境 `gen-demo` 产物从 `demo/` 移到 `data/demo/`，`npm run demo` 改用 `--data-dir data/demo`；`demo/` 目录已删除
+
 ### 计划中
 
 - 接入多台真实服务器、更多模块（已用 driver-center/5.2.x + 192.168.20.142 跑通单机全链路）

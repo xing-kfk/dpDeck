@@ -1,14 +1,12 @@
 node_modules/
 
-# 运行时数据
+# 运行时数据：数据库 / 历史 / 密钥 / worktree / 演示环境都在这里
+data/
 .dpdeck/
 *.db
 *.db-wal
 *.db-shm
 *.log
-
-# 演示环境（scripts/gen-demo.mjs 生成，含假代码仓库）
-demo/
 
 # 编辑器 / 系统
 .idea/

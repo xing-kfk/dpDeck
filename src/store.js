@@ -14,7 +14,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { expandHome, deepMerge, shortId } from './util.js';
 import { isEmpty, openDb, readAll, sqliteHint, writeAll } from './db.js';
-import { decryptSecret, encryptSecret, hasSecret } from './secret.js';
+import { decryptSecret, encryptSecret, hasSecret, setSecretDir } from './secret.js';
+import { ensureLayout, findSeed, layoutOf, resolveDataDir } from './paths.js';
 import {
   GLOBAL_DEFAULTS,
   buildCommand,
@@ -25,7 +26,7 @@ import {
   template,
 } from './config.js';
 
-/** 库为空时自动找的种子文件（只在项目根 / 数据目录里找） */
+/** 库为空时自动找的种子文件（data/config/dpdeck.json 优先，兼容项目根的 dpdeck.json） */
 export const SEED_FILES = ['dpdeck.json'];
 export const DB_FILE = 'dpdeck.db';
 
@@ -44,39 +45,39 @@ function pick(obj, keys) {
 }
 
 /**
- * 解析存储路径
- *  --config 给 .db/.sqlite   → 就是数据库文件
- *  --config 给 .json         → 当作种子（导入用），数据库放同目录 <name>.db
- *  不给                      → <baseDir>/.dpdeck/dpdeck.db（本地数据目录，git 忽略）
+ * 解析存储路径。所有运行时文件都落在 data 目录里（见 src/paths.js）：
  *
- * 数据目录（DATABASE_DIR）用来放数据库和运行时文件，启动时自动创建；
+ *  --config 给 .db/.sqlite   → 就是你指定的那个数据库文件
+ *  --config 给 .json         → 当作种子（导入用），库放 <data>/db/<种子名>.db
+ *  不给                      → <data>/db/dpdeck.db
+ *
+ * data 目录默认是「当前目录下的 data/」，可用 --data-dir 或 DPDECK_DATA_DIR 改。
  * 代码在哪由数据库里的 modules.path 决定，跟这个目录无关。
  */
-export const DATA_DIR = '.dpdeck';
+export const DATA_DIR = 'data';
 
-function resolvePaths(file, baseDir) {
+function resolvePaths(file, layout, baseDir) {
   const abs = file ? expandHome(file, baseDir) : null;
-  if (abs && /\.(db|sqlite|sqlite3)$/i.test(abs)) return { dbFile: abs, seedFile: null };
+  if (abs && /\.(db|sqlite|sqlite3)$/i.test(abs)) {
+    return { dbFile: abs, seedFile: findSeed(layout, baseDir) };
+  }
   if (abs) {
     if (!/\.json$/i.test(abs)) {
       throw new Error(`--config 只支持 .db（数据库）或 .json（v2 种子）：${abs}`);
     }
-    // 给了种子文件：库名跟着种子走（x/dpdeck.demo.json → x/dpdeck.demo.db）
+    // 种子还是统一进 data/db，库名跟着种子走（x/dpdeck.demo.json → data/db/dpdeck.demo.db），
+    // 这样不同种子之间不会互相覆盖，也不会把 db 丢回种子所在目录。
     const base = path.basename(abs).replace(/\.json$/i, '');
-    return { dbFile: path.join(path.dirname(abs), `${base}.db`), seedFile: abs };
+    return { dbFile: path.join(layout.dbDir, `${base}.db`), seedFile: abs };
   }
-  // 默认：项目内的本地数据目录（已 gitignore），没有就建，避免把 db 丢在仓库根
-  const dataDir = path.join(baseDir, DATA_DIR);
-  const seedFile =
-    SEED_FILES.map((f) => path.join(baseDir, f))
-      .concat(SEED_FILES.map((f) => path.join(dataDir, f)))
-      .find((f) => fs.existsSync(f)) || null;
-  return { dbFile: path.join(dataDir, DB_FILE), seedFile };
+  return { dbFile: layout.dbFile, seedFile: findSeed(layout, baseDir) };
 }
 
 export class Store {
-  constructor({ file, baseDir } = {}) {
+  constructor({ file, baseDir, dataDir } = {}) {
     this.baseDir = baseDir || process.cwd();
+    this.dataDir = resolveDataDir({ dataDir, baseDir: this.baseDir });
+    this.layout = layoutOf(this.dataDir);
     this.dbFile = null;
     this.seedFile = null;
     this.file = null; // 对外统一用 file 表示存储位置
@@ -85,10 +86,13 @@ export class Store {
     this.data = this.empty();
     this.error = null;
     try {
-      const { dbFile, seedFile } = resolvePaths(file, this.baseDir);
+      ensureLayout(this.layout);
+      const { dbFile, seedFile } = resolvePaths(file, this.layout, this.baseDir);
       this.dbFile = dbFile;
       this.seedFile = seedFile;
       this.file = dbFile;
+      // 密钥跟着数据目录走，保证「删掉 data 目录 = 彻底重来」
+      setSecretDir(this.layout.root);
       this.load();
     } catch (e) {
       this.error = e.message;
@@ -169,9 +173,9 @@ export class Store {
     return this.dbFile;
   }
 
-  /** 导出到磁盘（默认 <baseDir>/dpdeck.json），用于进 git / 交接 */
+  /** 导出到磁盘（默认 <data>/config/dpdeck.json），用于进 git / 交接 */
   exportJson(target) {
-    const file = target ? expandHome(target, this.baseDir) : path.join(this.baseDir, 'dpdeck.json');
+    const file = target ? expandHome(target, this.baseDir) : this.layout.configFile;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, this.rawJson(), 'utf8');
     return file;
@@ -668,6 +672,8 @@ export class Store {
       storage: 'sqlite',
       file: this.dbFile,
       dbFile: this.dbFile,
+      dataDir: this.dataDir,
+      layout: this.layout,
       seedFile: this.seedFile,
       seededFrom: this.seededFrom,
       workspace: this.data.workspace,

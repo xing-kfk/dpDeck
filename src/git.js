@@ -10,12 +10,21 @@ const GIT = () => which('git') || 'git';
 const PROJECT_ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
 /**
- * worktree 统一放在 **dpDeck 项目同级** 的目录里，绝不往业务仓库里塞东西。
- * 可以用环境变量 DPDECK_WORKTREE_ROOT 覆盖。
+ * worktree 统一放在数据目录下（<data>/worktrees），绝不往业务仓库里塞东西。
+ * 优先级：DPDECK_WORKTREE_ROOT 环境变量 > setWorktreeRoot() > 老的「项目同级」位置。
  */
+let overrideRoot = null;
+
+export function setWorktreeRoot(dir) {
+  overrideRoot = dir ? path.resolve(dir) : null;
+  return worktreeRoot();
+}
+
 export function worktreeRoot() {
   const env = process.env.DPDECK_WORKTREE_ROOT;
-  return env ? path.resolve(env) : path.join(path.dirname(PROJECT_ROOT), 'dpdeck-worktrees');
+  if (env) return path.resolve(env);
+  if (overrideRoot) return overrideRoot;
+  return path.join(path.dirname(PROJECT_ROOT), 'dpdeck-worktrees');
 }
 
 /** 仓库根 → 唯一子目录名（仓库名 + 路径哈希，避免同名仓库撞车） */

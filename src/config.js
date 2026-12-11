@@ -162,6 +162,7 @@ const SCAN_SKIP_DIRS = new Set([
   'out',
   '.gradle',
   '.mvn',
+  'data',
   '.dpdeck',
   'dist',
   '.next',

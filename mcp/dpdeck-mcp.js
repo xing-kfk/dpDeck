@@ -7,16 +7,20 @@
  * 后端：优先连本机已经在跑的 dpDeck 服务；没有就自己拉一个。
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { TOOLS } from './tools.js';
+import { layoutOf, resolveDataDir } from '../src/paths.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const PROTOCOL = '2024-11-05';
+
+// 数据目录跟服务端同一套解析规则：DPDECK_DATA_DIR > <项目>/data
+const HOME = process.env.DPDECK_HOME || ROOT;
+const LAYOUT = layoutOf(resolveDataDir({ baseDir: HOME }));
 
 const log = (...a) => process.stderr.write(`[dpdeck-mcp] ${a.join(' ')}\n`);
 
@@ -25,7 +29,7 @@ let backendUrl = null;
 
 function readRuntime() {
   try {
-    return JSON.parse(fs.readFileSync(path.join(os.homedir(), '.dpdeck', 'server.json'), 'utf8'));
+    return JSON.parse(fs.readFileSync(LAYOUT.serverFile, 'utf8'));
   } catch {
     return null;
   }
@@ -64,14 +68,14 @@ async function ensureBackend() {
   // 自己拉一个（端口来自 DPDECK_URL 或默认 7788）
   const target = candidates[0];
   const port = new URL(target).port || '7788';
-  const args = [path.join(ROOT, 'server.js'), '--port', String(port)];
+  const args = [path.join(ROOT, 'server.js'), '--port', String(port), '--data-dir', LAYOUT.root];
   if (process.env.DPDECK_CONFIG) args.push('--config', process.env.DPDECK_CONFIG);
-  const logFile = path.join(os.homedir(), '.dpdeck', 'mcp-spawn.log');
+  const logFile = LAYOUT.mcpLogFile;
   fs.mkdirSync(path.dirname(logFile), { recursive: true });
   const out = fs.openSync(logFile, 'a');
   log(`未发现运行中的服务，启动 ${path.basename(args[0])} :${port}（日志 ${logFile}）`);
   const child = spawn(process.execPath, args, {
-    cwd: process.env.DPDECK_HOME || ROOT,
+    cwd: HOME,
     detached: true,
     stdio: ['ignore', out, out],
     env: process.env,

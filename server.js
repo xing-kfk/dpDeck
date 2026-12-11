@@ -2,25 +2,27 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Store } from './src/store.js';
 import { sqliteAvailable, sqliteHint } from './src/db.js';
 import { RunStore } from './src/runs.js';
 import { DeployEngine } from './src/deploy.js';
 import { createApi, VERSION } from './src/api.js';
+import { ensureLayout, layoutOf, resolveDataDir } from './src/paths.js';
+import { setWorktreeRoot } from './src/git.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 function parseArgs(argv) {
-  const out = { port: 7788, host: '127.0.0.1', config: null, workspace: null };
+  const out = { port: 7788, host: '127.0.0.1', config: null, workspace: null, dataDir: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--port' || a === '-p') out.port = Number(argv[++i]);
     else if (a === '--host') out.host = argv[++i];
     else if (a === '--config' || a === '-c') out.config = argv[++i];
     else if (a === '--workspace' || a === '-w') out.workspace = argv[++i];
+    else if (a === '--data-dir' || a === '-d') out.dataDir = argv[++i];
     else if (a === '--help' || a === '-h') out.help = true;
     else if (a === '--version' || a === '-v') out.version = true;
   }
@@ -97,13 +99,21 @@ async function main() {
   if (args.help) {
     console.log(`dpDeck ${VERSION}
 
-用法: node server.js [--port 7788] [--host 127.0.0.1] [--config dpdeck.db|dpdeck.json] [--workspace /path/to/repo]
+用法: node server.js [--port 7788] [--host 127.0.0.1] [--data-dir ./data] [--config dpdeck.db|dpdeck.json] [--workspace /path/to/repo]
 
+  --data-dir  运行时数据根目录（默认 ./data），库/历史/密钥/worktree 都在它下面
+              不给   <当前目录>/data
+                data/
+                  db/dpdeck.db            配置库
+                  config/dpdeck.json      配置快照（也是空库时的种子）
+                  history/history.jsonl   部署历史
+                  history/runs/           部署详情
+                  server.json / secret.key / worktrees/
   --config  .db   直接当数据库用
-             .json 当种子（只在库为空时导入一次），数据库落在同目录同名 .db
-             不给   <项目>/.dpdeck/dpdeck.db
+             .json 当种子（只在库为空时导入一次），数据库落在 <data>/db/<同名>.db
+  --workspace 代码根目录（默认取库里保存的值）
 
-环境变量: DPDECK_CONFIG 配置文件路径 / DPDECK_PORT 端口`);
+环境变量: DPDECK_DATA_DIR 数据目录 / DPDECK_CONFIG 配置文件 / DPDECK_PORT 端口`);
     process.exit(0);
   }
   if (args.version) {
@@ -118,16 +128,18 @@ async function main() {
 
   const cwd = process.cwd();
   const configFile = args.config || process.env.DPDECK_CONFIG || undefined;
-  const config = new Store({ file: configFile, baseDir: cwd });
+  // 所有运行时数据（库/历史/密钥/worktree/server.json）统一在 data 目录下
+  const dataDir = resolveDataDir({ dataDir: args.dataDir, baseDir: cwd });
+  const layout = ensureLayout(layoutOf(dataDir));
+  const config = new Store({ file: configFile, baseDir: cwd, dataDir });
   if (!config.db) {
     console.error(`\n  ✖ 配置不可用：${config.error}\n`);
     process.exit(1);
   }
   if (args.workspace) config.data.workspace = args.workspace;
 
-  const stateDir = path.join(os.homedir(), '.dpdeck', 'state', path.basename(config.data.workspace || cwd) || 'default');
-  fs.mkdirSync(stateDir, { recursive: true });
-  const runs = new RunStore({ stateDir });
+  setWorktreeRoot(layout.worktreeDir);
+  const runs = new RunStore({ stateDir: layout.historyDir });
   const engine = new DeployEngine({ config, store: runs });
 
   const server = createServer({ config, store: runs, engine });
@@ -145,8 +157,8 @@ async function main() {
     const url = `http://${args.host === '0.0.0.0' ? '127.0.0.1' : args.host}:${port}`;
     try {
       fs.writeFileSync(
-        path.join(os.homedir(), '.dpdeck', 'server.json'),
-        JSON.stringify({ url, port, pid: process.pid, configFile: config.file, workspace: config.data.workspace, version: VERSION, startedAt: new Date().toISOString() }, null, 2)
+        layout.serverFile,
+        JSON.stringify({ url, port, pid: process.pid, configFile: config.file, dataDir, workspace: config.data.workspace, version: VERSION, startedAt: new Date().toISOString() }, null, 2)
       );
     } catch {
       /* ignore */
@@ -154,11 +166,13 @@ async function main() {
     console.log(`
   dpDeck ${VERSION}  ·  ${url}
   ────────────────────────────────────────────
-  数据目录   ${path.dirname(config.dbFile)}   ← 本地运行时数据，已 gitignore
-  数据库     ${path.basename(config.dbFile)}${config.seededFrom ? `  （已从 ${path.basename(config.seededFrom)} 导入种子）` : ''}
+  数据目录   ${dataDir}
+    ├ db       ${path.relative(dataDir, config.dbFile)}${config.seededFrom ? `  （已从 ${path.basename(config.seededFrom)} 导入种子）` : ''}
+    ├ history  ${path.relative(dataDir, layout.historyDir)}/
+    ├ worktree ${path.relative(dataDir, layout.worktreeDir)}/
+    └ secret   ${path.relative(dataDir, layout.secretFile)}
   代码根目录 ${config.data.workspace}${fs.existsSync(config.data.workspace) ? '' : '  ⚠ 目录不存在'}
   配置       ${config.data.servers.length} 台服务器 · ${config.data.modules.length} 个模块 · ${config.data.targets.length} 条部署关系
-  状态目录   ${stateDir}
   ────────────────────────────────────────────
   MCP:  node mcp/dpdeck-mcp.js   （stdio，可直接配到 Claude Code / Cursor / WorkBuddy）
 `);

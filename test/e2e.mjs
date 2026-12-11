@@ -61,10 +61,14 @@ async function main() {
   const info = setupDemo({ quiet: true });
   console.log(`\n  dpDeck E2E (v2) · 演示目录 ${info.workspace}\n`);
 
-  const child = spawn('node', ['server.js', '--config', info.config, '--port', String(PORT)], {
-    cwd: ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const child = spawn(
+    'node',
+    ['server.js', '--data-dir', info.dataDir, '--config', info.config, '--port', String(PORT)],
+    {
+      cwd: ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
   let serverLog = '';
   child.stdout.on('data', (d) => (serverLog += d));
   child.stderr.on('data', (d) => (serverLog += d));

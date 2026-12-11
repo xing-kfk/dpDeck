@@ -2,9 +2,10 @@
  * 密码保险箱：用 AES-256-GCM 加密服务器登录密码。
  *
  * - 落库的是密文（enc:v1:<iv>.<tag>.<data>），页面/接口都不回传明文。
- * - 密钥默认放在 ~/.dpdeck/secret.key（0600，目录 0700），不进仓库、不进数据库。
+ * - 密钥默认放在 <data>/secret.key（0600），跟其他运行时数据在一起，不进仓库、不进数据库。
+ *   老版本放在 ~/.dpdeck/secret.key，读到会**自动搬进 data 目录**，已有密文继续能解。
  * - 也可以用环境变量 DPDECK_SECRET_KEY 给密钥（32 字节的 base64 或 64 位 hex），
- *   适合容器/CI 里把密钥挂到 secret 卷上。
+ *   适合容器/CI 里把密钥挂到 secret 卷上（优先级最高）。
  *
  * 换机器/删了密钥文件 → 已存的密文解不开，需要在页面里重新填一次密码。
  */
@@ -15,10 +16,24 @@ import path from 'node:path';
 
 const PREFIX = 'enc:v1:';
 const ALGO = 'aes-256-gcm';
-const KEY_DIR = path.join(os.homedir(), '.dpdeck');
-const KEY_FILE = path.join(KEY_DIR, 'secret.key');
+/** 老位置：v0.7 之前密钥在家目录，读到就搬走 */
+const LEGACY_KEY_FILE = path.join(os.homedir(), '.dpdeck', 'secret.key');
 
 let cachedKey = null;
+let secretDir = null;
+let keyFile = LEGACY_KEY_FILE;
+
+/** 指定密钥所在目录（store 初始化时按 data 目录设；不设则用老的家目录位置） */
+export function setSecretDir(dir) {
+  secretDir = dir ? path.resolve(dir) : null;
+  keyFile = secretDir ? path.join(secretDir, 'secret.key') : LEGACY_KEY_FILE;
+  cachedKey = null;
+  return keyFile;
+}
+
+export function secretKeyFile() {
+  return keyFile;
+}
 
 function parseKey(raw) {
   const s = String(raw || '').trim();
@@ -37,15 +52,29 @@ export function getKey() {
   if (fromEnv) return (cachedKey = fromEnv);
 
   try {
-    const existing = parseKey(fs.readFileSync(KEY_FILE, 'utf8'));
+    const existing = parseKey(fs.readFileSync(keyFile, 'utf8'));
     if (existing) return (cachedKey = existing);
   } catch (e) {
-    if (e.code !== 'ENOENT') throw new Error(`读取密钥文件失败（${KEY_FILE}）：${e.message}`);
+    if (e.code !== 'ENOENT') throw new Error(`读取密钥文件失败（${keyFile}）：${e.message}`);
   }
 
-  fs.mkdirSync(KEY_DIR, { recursive: true, mode: 0o700 });
+  // 新位置还没有：把老家目录的密钥搬过来，不然库里已存的密码全都解不开
+  if (keyFile !== LEGACY_KEY_FILE) {
+    try {
+      const legacy = parseKey(fs.readFileSync(LEGACY_KEY_FILE, 'utf8'));
+      if (legacy) {
+        fs.mkdirSync(path.dirname(keyFile), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(keyFile, legacy.toString('base64'), { mode: 0o600 });
+        return (cachedKey = legacy);
+      }
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw new Error(`读取旧密钥失败（${LEGACY_KEY_FILE}）：${e.message}`);
+    }
+  }
+
+  fs.mkdirSync(path.dirname(keyFile), { recursive: true, mode: 0o700 });
   const key = crypto.randomBytes(32);
-  fs.writeFileSync(KEY_FILE, key.toString('base64'), { mode: 0o600 });
+  fs.writeFileSync(keyFile, key.toString('base64'), { mode: 0o600 });
   return (cachedKey = key);
 }
 
@@ -79,7 +108,7 @@ export function decryptSecret(value) {
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
   } catch {
-    throw new Error(`密码解密失败：密钥不匹配（${KEY_FILE}）。请在服务器配置里重新填一次密码。`);
+    throw new Error(`密码解密失败：密钥不匹配（${keyFile}）。请在服务器配置里重新填一次密码。`);
   }
 }
 
@@ -88,4 +117,7 @@ export function hasSecret(value) {
   return !!String(value || '');
 }
 
-export const SECRET_KEY_FILE = KEY_FILE;
+/** 当前密钥文件路径（诊断用；随 setSecretDir 变化） */
+export function secretFile() {
+  return keyFile;
+}

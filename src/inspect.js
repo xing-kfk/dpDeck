@@ -22,6 +22,7 @@ const SKIP_DIRS = new Set([
   '.idea',
   '.gradle',
   '.mvn',
+  'data',
   '.dpdeck',
   'dist',
   '.next',

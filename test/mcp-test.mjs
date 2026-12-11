@@ -91,10 +91,14 @@ function mcpClient() {
 
 async function main() {
   const info = setupDemo({ quiet: true });
-  const server = spawn(process.execPath, ['server.js', '--config', info.config, '--port', String(PORT)], {
-    cwd: ROOT,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const server = spawn(
+    process.execPath,
+    ['server.js', '--data-dir', info.dataDir, '--config', info.config, '--port', String(PORT)],
+    {
+      cwd: ROOT,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }
+  );
   let slog = '';
   server.stdout.on('data', (d) => (slog += d));
   server.stderr.on('data', (d) => (slog += d));

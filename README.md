@@ -20,10 +20,11 @@ dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用
 # 1. 启动（Node 22.5+，用内置 node:sqlite，无需 npm install）
 node server.js --port 7788
 #   →  http://127.0.0.1:7788
+#   运行时数据全在项目下的 data/，不用配任何东西
 
-# 2. 想先空手摸一遍：生成离线演示环境到 demo/（git 忽略）
+# 2. 想先空手摸一遍：生成离线演示环境到 data/demo/（git 忽略）
 node scripts/gen-demo.mjs
-node server.js --config demo/dpdeck.demo.json --port 7789
+node server.js --data-dir data/demo --port 7789
 
 # 3. 检查
 node scripts/smoke.mjs   # 秒级冒烟：健康检查 + 三张表读写 + 部署关系解析（改完随手跑）
@@ -33,6 +34,25 @@ node test/mcp-test.mjs   # 全量：MCP 握手 / 工具 / 部署 / 日志 / 用 
 
 `npm run smoke` / `npm run gen-demo` / `npm test` 是上面几条的快捷方式。
 配置不可用（比如 `--config` 指到不支持的文件、SQLite 不可用）时服务会直接报错退出，不会带着半截配置跑起来。
+
+### 数据目录
+
+**所有落盘文件都在一个地方**：默认 `<当前目录>/data`（可用 `--data-dir` 或 `DPDECK_DATA_DIR` 改）。
+
+```
+data/
+  db/dpdeck.db            配置库（servers / modules / targets / meta）
+  config/dpdeck.json      配置快照：导出的落点，也是库为空时的种子
+  history/history.jsonl   部署历史摘要，一行一次
+  history/runs/<id>.json  部署详情存档（含日志）
+  server.json             当前进程的 url/port/pid（MCP 靠它找服务）
+  secret.key              密码加密密钥（0600）
+  worktrees/<仓库>/<分支>  按分支打包用的临时 worktree，用完就删
+  mcp-spawn.log           MCP 自动拉起服务时的日志
+  demo/                   演示环境（gen-demo 生成，可随时删）
+```
+
+整个 `data/` 已在 `.gitignore` 里。**删掉 `data/` = 彻底重来**（密码也要重填，因为密钥在里面）。
 
 第一次打开是空的，按这个顺序点（三分钟能配完）：
 
@@ -105,7 +125,7 @@ node test/mcp-test.mjs   # 全量：MCP 握手 / 工具 / 部署 / 日志 / 用 
 
 ### 历史
 
-每次部署落盘在 `~/.dpdeck/state/<repo>/history.jsonl`，明细在 `~/.dpdeck/state/<repo>/runs/<runId>.json`。
+每次部署落盘在 `<data>/history/history.jsonl`，明细在 `<data>/history/runs/<runId>.json`。
 服务重启时会把还停在「进行中」的旧存档标成「已中断」，不会永远显示进行中。
 
 ### AI / MCP
@@ -120,26 +140,30 @@ node test/mcp-test.mjs   # 全量：MCP 握手 / 工具 / 部署 / 日志 / 用 
 
 ## 数据存在哪
 
-启动后会在**项目里自动建一个 `.dpdeck/` 目录**（已 gitignore），数据库和运行时文件都放这儿：
+启动后会在**当前目录下自动建一个 `data/` 目录**（已 gitignore），所有运行时文件都在里面，没有别的落点了：
 
 ```
-<项目>/.dpdeck/
-├─ dpdeck.db            三张表（服务器 / 模块 / 部署关系）
-├─ dpdeck.json          可选：种子配置，库为空时导入一次
-└─ dpdeck.db-wal/-shm   SQLite WAL 文件
+data/
+├─ db/dpdeck.db            三张表（服务器 / 模块 / 部署关系）
+├─ config/dpdeck.json      配置快照：导出的落点，也是库为空时的种子
+├─ history/                部署历史（history.jsonl + runs/）
+├─ server.json             进程 url/port/pid
+├─ secret.key              密码加密密钥
+├─ worktrees/              按分支打包的临时检出
+└─ demo/                   演示环境（gen-demo 生成）
 ```
 
 `--config` 的三种情况：
 
 | 写法 | 行为 |
 |---|---|
-| 不给 | 数据库 = `<项目>/.dpdeck/dpdeck.db`；库为空时找 `<项目>/dpdeck.json` 或 `<项目>/.dpdeck/dpdeck.json` 当种子 |
-| `--config /path/x.db` | 这就是数据库文件（`.db` / `.sqlite` / `.sqlite3`） |
-| `--config /path/x.json` | 当 v2 种子，数据库落在同目录 `x.db`（`demo/dpdeck.demo.json` → `demo/dpdeck.demo.db`） |
+| 不给 | 数据库 = `<data>/db/dpdeck.db`；库为空时找 `<data>/config/dpdeck.json`、`<data>/dpdeck.json` 或 `<项目>/dpdeck.json` 当种子 |
+| `--config /path/x.db` | 这就是数据库文件（`.db` / `.sqlite` / `.sqlite3`），历史仍写 `<data>/history` |
+| `--config /path/x.json` | 当 v2 种子，数据库落在 `<data>/db/x.db`（库名跟着种子走，不会覆盖 `dpdeck.db`） |
 
 其它后缀直接报错。**只认 v2 的 JSON 种子**；v1 的 YAML（`services × envs`）已经不再支持，相关代码已删除。
 
-表结构（`sqlite3 .dpdeck/dpdeck.db '.tables'`）：
+表结构（`sqlite3 data/db/dpdeck.db '.tables'`）：
 
 ```
 servers   服务器        id/name/host/port/user/key_path/base_dir/ssh_options…
@@ -150,10 +174,10 @@ meta      workspace / defaults / version
 
 - 每次在页面上的增删改 = 一个事务（`BEGIN IMMEDIATE … COMMIT`），WAL 模式，`foreign_keys=ON`，删服务器/模块会**级联**删掉它的部署关系
 - 种子只在**库为空时导入一次**，之后不再读它，原文件保持不动
-- 想给团队共享 / 进 git：**高级页 → 导出 JSON**，生成 `dpdeck.json` 提交即可（`*.db` 已在 `.gitignore` 里）
-- 想直接看表：`sqlite3 .dpdeck/dpdeck.db 'select * from targets'`
+- 想给团队共享 / 进 git：**高级页 → 导出 JSON**，默认写到 `<data>/config/dpdeck.json`，拷出去提交即可（`data/` 整个已在 `.gitignore` 里）
+- 想直接看表：`sqlite3 data/db/dpdeck.db 'select * from targets'`
 
-历史记录独立存放：`~/.dpdeck/state/<工作区>/history.jsonl`（部署日志不塞进配置库）。
+历史记录独立存放：`<data>/history/history.jsonl`（部署日志不塞进配置库）。
 
 > **代码放哪由数据库决定**：`modules.path` 存的是任意绝对路径（或相对 `workspace` 的相对路径），
 > 真实代码可以在任何位置、甚至各自独立 git 仓库；dpDeck 只按这个路径去构建，不要求代码在项目或 demo 里。
@@ -222,7 +246,7 @@ meta      workspace / defaults / version
 ```
 
 1. **解析**：把 服务器 + 模块 + 部署关系 合成最终配置，生成构建命令（`mvn -B -ntp -f pom.xml -DskipTests package`，聚合工程一律最外层整包），顺手 ping 目标机，失败立刻停。
-2. **检出分支**：目标分支 == 当前分支，**或目标分支的提交 == 本地当前提交** → 直接用工作区；版本不同才在 **dpDeck 项目同级** 的 `dpdeck-worktrees/<仓库>-<hash>/<分支>` 建独立 worktree（**不进业务仓库**、不切你的分支、不 stash），**发版结束（成功/失败/取消）立刻删除，不做保留**。模块不在 git 仓库里也能跑（跳过检出并提示）。
+2. **检出分支**：目标分支 == 当前分支，**或目标分支的提交 == 本地当前提交** → 直接用工作区；版本不同才在 **`data/worktrees/<仓库>-<hash>/<分支>`** 建独立 worktree（**不进业务仓库**、不切你的分支、不 stash），**发版结束（成功/失败/取消）立刻删除，不做保留**。模块不在 git 仓库里也能跑（跳过检出并提示）。
 3. **打包**：在仓库根整包构建，构建参数里的 `-pl/-am/--also-make` 会被自动剥掉 —— 多模块工程只挑子模块进 reactor 会因兄弟模块依赖解析不到而报错；Gradle 用 `./gradlew bootJar`；也可写自定义命令（贴整条 `mvn ...` 时按完整命令执行，不再二次拼接）。同一工程目录串行构建，facade + job 一起部署不会互相踩 `target/`。
 4. **校验产物**：按 glob 找最新 jar（排除 `*.sources.jar`）。
 5. **上传**：走系统 `ssh`（天然支持 `~/.ssh/config`、跳板机、密钥），流式上传 + 字节数校验 + 百分比进度，覆盖前先备份到 `.backup/`。
@@ -271,7 +295,7 @@ meta      workspace / defaults / version
 claude mcp add dpdeck -- node /绝对路径/dpDeck/mcp/dpdeck-mcp.js
 ```
 
-后端没起也不用手动开：MCP server 会读 `~/.dpdeck/server.json` 找正在跑的服务，找不到就自己拉一个（日志在 `~/.dpdeck/mcp-spawn.log`）。
+后端没起也不用手动开：MCP server 会读 `<data>/server.json` 找正在跑的服务，找不到就自己拉一个（日志在 `<data>/mcp-spawn.log`）。
 要指定它自启时用哪个配置，加环境变量 `DPDECK_CONFIG=/path/dpdeck.db`（`.db` 或 `.json` 种子都行）。
 
 然后可以这么说：
@@ -288,14 +312,15 @@ claude mcp add dpdeck -- node /绝对路径/dpDeck/mcp/dpdeck-mcp.js
 - 服务默认只监听 `127.0.0.1` 且无鉴权 —— **不要 `--host 0.0.0.0` 暴露到公网**，这是个能登服务器的工具。
 - **不做开放 CORS**：带 `Origin` 的请求只认同源，跨站直接 403；`curl` / MCP / `node fetch` 不带 `Origin`，照常放行。
   否则随便打开一个网页就能往本机端口发部署请求。
-- **密码登录**：服务器配置里直接填账号 + 密码即可。密码用 AES-256-GCM 加密后存进 `dpdeck.db`，密钥在 `~/.dpdeck/secret.key`（0600，不进仓库）；接口只回 `hasPassword: true`，不回明文，导出 JSON 里也是密文。
+- **密码登录**：服务器配置里直接填账号 + 密码即可。密码用 AES-256-GCM 加密后存进 `db/dpdeck.db`，密钥在 `<data>/secret.key`（0600，跟其他数据在一起但整个 `data/` 不进仓库）；接口只回 `hasPassword: true`，不回明文，导出 JSON 里也是密文。
+  - 老版本密钥在 `~/.dpdeck/secret.key`，读到会**自动复制**进 `data/`，已有密文继续能解。
   - 密钥也可用 `DPDECK_SECRET_KEY`（32 字节 base64 / 64 位 hex）从外部注入，方便容器部署。
   - 优先用 `SSH_ASKPASS`（OpenSSH ≥ 8.4 均支持，macOS 自带就够，不需要额外装东西）；老版本 ssh 自动退回 `sshpass`（`brew install hudochenkov/sshpass/sshpass` / `apt install sshpass`）。
   - 密码只在 ssh 子进程的环境变量里传递，不出现在命令行参数（`ps` 看不到），也不写日志。
-  - 换机器或删了 `~/.dpdeck/secret.key`，旧密文解不开，重新填一次密码即可。
+  - 换机器或删了 `data/secret.key`，旧密文解不开，重新填一次密码即可。
 - 也可以用私钥（`keyPath`）或 ssh-agent；三者优先级：密码 > 私钥 > agent。密码登录要求目标机 `sshd` 未关闭 `PasswordAuthentication`。
 - 生产环境建议在部署关系的 `script` 上换成需要二次确认的包装脚本，或用 CODEOWNERS 管住 `dpdeck.json`。
-- `git worktree` 建在 **dpDeck 项目同级** 的 `dpdeck-worktrees/`（不进业务仓库），可用环境变量 `DPDECK_WORKTREE_ROOT` 改位置；**发版结束就删**，异常退出留下的残留会在下次部署时自动清理。
+- `git worktree` 建在 `<data>/worktrees/<仓库>/<分支>`（不进业务仓库），可用环境变量 `DPDECK_WORKTREE_ROOT` 改位置；**发版结束就删**，异常退出留下的残留会在下次部署时自动清理。
 
 ## 已知限制
 
@@ -314,7 +339,8 @@ src/store.js           v2 三张表：CRUD / 解析 / JSON 种子导入
 src/config.js          模块扫描、git 根探测、构建命令生成、产物查找
 src/inspect.js         目录浏览 + 工程信息读取（给「模块」表单用）
 src/picker.js          调起系统原生「选择文件夹」对话框
-src/secret.js          密码保险箱（AES-256-GCM）
+src/secret.js          密码保险箱（AES-256-GCM，密钥在 data/secret.key）
+src/paths.js           运行时数据目录的统一布局（data/ 下各子目录）
 src/git.js             git 信息 + worktree 检出/回收
 src/transport.js       ssh / local：上传、启动、tail、探活
 src/deploy.js          7 阶段流水线 + 日志看护状态机
@@ -324,7 +350,7 @@ src/util.js            通用小工具
 public/js/             core（表单引擎）/ state / deploy / pages / app
 mcp/dpdeck-mcp.js      MCP stdio server
 mcp/tools.js           工具定义（Web 与 MCP 共用）
-scripts/gen-demo.mjs   生成演示环境到 demo/（git 忽略，可 DPDECK_DEMO_DIR 改位置）
+scripts/gen-demo.mjs   生成演示环境到 data/demo/（git 忽略，可 DPDECK_DEMO_DIR 改位置）
 scripts/smoke.mjs      秒级接口冒烟
 test/                  e2e + MCP 自测
 examples/              真实场景配置示例（dpdeck.example.json）
