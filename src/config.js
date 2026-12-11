@@ -43,18 +43,22 @@ export function findGitRoot(dir) {
 
 export function readPom(file) {
   try {
-    const t = fs.readFileSync(file, 'utf8');
+    const raw = fs.readFileSync(file, 'utf8');
+    // 先去掉 <parent> 块：否则第一个 <artifactId>/<version> 拿到的是父工程的坐标
+    const t = raw.replace(/<parent>[\s\S]*?<\/parent>/g, '');
     const pick = (tag) => {
       const m = new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(t);
       return m ? m[1].trim() : null;
     };
+    const parentBlock = /<parent>[\s\S]*?<\/parent>/.exec(raw)?.[0] || '';
     return {
       artifactId: pick('artifactId'),
-      version: pick('version'),
+      version: pick('version') || (/<version>([^<]*)<\/version>/.exec(parentBlock)?.[1] || null),
       groupId: pick('groupId'),
       packaging: pick('packaging'),
       name: pick('name'),
-      springBoot: /spring-boot-maven-plugin/.test(t),
+      parentArtifactId: /<artifactId>([^<]*)<\/artifactId>/.exec(parentBlock)?.[1] || null,
+      springBoot: /spring-boot-maven-plugin/.test(raw),
     };
   } catch {
     return null;

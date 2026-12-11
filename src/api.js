@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspectPath, scanModules } from './config.js';
+import { fsShortcuts, inspectProject, listDir } from './inspect.js';
 import { gitInfo } from './git.js';
 import { Transport } from './transport.js';
 import { TERMINAL } from './runs.js';
@@ -161,6 +162,19 @@ export function createApi({ config, store, engine }) {
           const probe = await new Transport(config.resolveServer(srv)).probe();
           return json(res, 200, { name: srv.name, label: srv.label || srv.name, ...probe }), true;
         }
+      }
+
+      /* ==================== 目录浏览 / 工程探测 ==================== */
+      if (root === 'fs' && !id && m === 'GET') {
+        const p = absPath(new URL(req.url, 'http://x').searchParams.get('path') || config.data.workspace || '.', base);
+        const r = listDir(p);
+        return json(res, 200, { ...r, shortcuts: fsShortcuts(config.data.workspace) }), true;
+      }
+      if (root === 'inspect' && !id && m === 'POST') {
+        const body = await readJson(req);
+        const p = absPath(body.path || config.data.workspace || '.', base);
+        const r = await inspectProject(p);
+        return json(res, 200, r), true;
       }
 
       /* ==================== 模块 ==================== */

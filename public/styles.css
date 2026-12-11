@@ -1056,3 +1056,138 @@ body {
 }
 .cb-item:has(input:checked) { border-color: rgba(53, 224, 161, 0.45); background: var(--accent-bg); color: var(--accent); }
 .cb-item input { accent-color: var(--accent); }
+
+/* ==================== 路径选择 / 工程探测 ==================== */
+.path-row { display: flex; gap: 6px; align-items: center; }
+.path-row input { flex: 1; min-width: 0; }
+.path-row .mini { flex-shrink: 0; white-space: nowrap; }
+
+.inspect-box {
+  margin-top: 6px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--panel-2);
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+.ib-row { display: flex; gap: 8px; }
+.ib-row .k {
+  flex: 0 0 42px;
+  color: var(--muted-2);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.4px;
+}
+.ib-row .v { color: var(--text-2); word-break: break-all; min-width: 0; }
+.ib-row .v.mono { font-family: var(--mono); }
+.ib-sub { margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line-soft); }
+.ib-sub > .muted { font-size: 10.5px; }
+.ib-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ib-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text-2);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11px;
+  cursor: pointer;
+  transition: 0.14s;
+}
+.ib-chip:hover { border-color: rgba(53, 224, 161, 0.5); color: var(--accent); }
+.ib-chip b { font-weight: 600; }
+.ib-chip i { font-style: normal; font-family: var(--mono); font-size: 10px; color: var(--muted-2); }
+.ib-warn { margin-top: 6px; color: var(--amber); font-size: 10.5px; }
+
+/* 目录选择弹窗 */
+.picker-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(4, 7, 11, 0.6);
+  backdrop-filter: blur(2px);
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: fadeIn 0.15s ease;
+}
+.picker {
+  width: min(620px, 92vw);
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 30px 80px -30px rgba(0, 0, 0, 0.9);
+  overflow: hidden;
+}
+.picker-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line);
+}
+.picker-head h3 { margin: 0; font-size: 13.5px; font-weight: 650; }
+.picker-head .x {
+  margin-left: auto;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+}
+.picker-head .x:hover { background: var(--panel-3); color: var(--text); }
+.picker-path { padding: 10px 16px 0; }
+.picker-path input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  outline: none;
+}
+.picker-path input:focus { border-color: rgba(53, 224, 161, 0.5); }
+.picker-shortcuts { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 16px 0; }
+.picker-shortcuts .ib-chip { font-size: 10.5px; }
+.picker-list { flex: 1; overflow-y: auto; padding: 8px 10px 10px; min-height: 200px; }
+.pk-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.pk-row:hover { background: var(--panel-2); color: var(--text); }
+.pk-row .ic { flex: 0 0 16px; color: var(--muted-2); font-size: 11px; }
+.pk-row .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.pk-row.up .nm { font-family: inherit; color: var(--muted); }
+.picker-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.picker-foot .muted { font-family: var(--mono); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.picker-foot .spacer { flex: 1; }

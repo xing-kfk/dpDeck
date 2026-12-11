@@ -231,6 +231,13 @@ function renderFields(fields, vals, reflow, showErr) {
             } /><span>${esc(o.label)}</span></label>`
         )
         .join('')}</div>`;
+    } else if (f.type === 'path' || f.picker) {
+      input = `<div class="path-row">
+        <input type="text" data-key="${f.key}" value="${esc(v)}" placeholder="${esc(f.placeholder || '/path/to/code')}" />
+        <button type="button" class="mini" data-act="pickdir">选择…</button>
+        <button type="button" class="mini" data-act="readpath">读取</button>
+      </div>
+      <div class="inspect-box" data-inspect="${f.key}" hidden></div>`;
     } else if (f.type === 'branch') {
       input = `<input type="text" data-key="${f.key}" value="${esc(v)}" placeholder="${esc(f.placeholder || 'auto / develop')}" />
         <datalist id="dl-${f.key}"></datalist>
@@ -266,6 +273,24 @@ function renderFields(fields, vals, reflow, showErr) {
       } catch (err) {
         toast(`读取分支失败：${err.message}`, 'err');
       }
+    }
+    if (act === 'pickdir') {
+      const input = $('[data-key="path"]', holder);
+      const start = input?.value || window.__dpdeck?.config?.workspace || '';
+      openDirPicker({
+        start,
+        onPick: async (dir) => {
+          if (input) input.value = dir;
+          await fillFromInspect(holder, dir, showErr);
+        },
+      });
+      return;
+    }
+    if (act === 'readpath') {
+      const dir = $('[data-key="path"]', holder)?.value;
+      if (!dir) return showErr?.('先填或选一个目录');
+      await fillFromInspect(holder, dir, showErr);
+      return;
     }
     if (act === 'checkpath') {
       const path = $('[data-key="path"]', holder)?.value;
@@ -391,11 +416,12 @@ export const MODULE_FIELDS = [
   {
     key: 'path',
     label: '本地代码路径',
-    type: 'text',
+    type: 'path',
     required: true,
     full: true,
+    picker: true,
     placeholder: '/Users/you/code/backend/user/user-service',
-    help: '绝对路径，或相对「代码根目录」的路径，支持 ~',
+    help: '点「选择…」挑目录，或直接填绝对路径/相对代码根目录的路径（支持 ~），再点「读取」自动带出模块名、git 分支、构建方式',
   },
   { key: 'repoRoot', label: 'git 仓库根', type: 'text', full: true, placeholder: '留空自动探测（向上找 .git）' },
   { type: 'section', label: '构建' },
@@ -481,4 +507,211 @@ export function TARGET_FIELDS({ servers, modules }) {
     { type: 'section', label: '环境变量' },
     { key: 'variables', label: '注入变量', type: 'kv', full: true, rows: 3, placeholder: 'SPRING_PROFILES_ACTIVE=test\nJAVA_OPTS=-Xmx1g' },
   ];
+}
+
+/* ==================== 目录选择器 / 工程探测 ==================== */
+
+/** 读一个目录的工程信息，写进表单：自动填「空着的」字段，并把 git/pom 信息显示出来 */
+async function fillFromInspect(holder, dir, showErr) {
+  const box = $('[data-inspect="path"]', holder);
+  const help = $('[data-help="path"]', holder);
+  const setHelp = (cls, text) => {
+    if (!help) return;
+    help.className = `help ${cls}`;
+    help.textContent = text;
+  };
+  box.hidden = false;
+  box.innerHTML = '<span class="muted">读取中…</span>';
+
+  let r;
+  try {
+    r = await api('/api/inspect', { method: 'POST', body: { path: dir } });
+  } catch (e) {
+    box.innerHTML = '';
+    box.hidden = true;
+    setHelp('bad', `读取失败：${e.message}`);
+    return;
+  }
+
+  if (!r.exists) {
+    box.innerHTML = '';
+    box.hidden = true;
+    setHelp('bad', `路径不存在：${r.path}`);
+    return;
+  }
+
+  /** 只在字段为空时填，避免覆盖用户已经改过的值 */
+  const fill = (key, value, { force = false } = {}) => {
+    if (value == null || value === '') return;
+    const el = $(`[data-key="${key}"]`, holder);
+    if (!el) return;
+    const cur = String(el.value ?? '').trim();
+    if (!force && cur) return;
+    el.value = Array.isArray(value) ? value.join(', ') : value;
+  };
+
+  const sug = r.suggestion || {};
+  fill('name', sug.name);
+  fill('label', sug.label);
+  fill('repoRoot', sug.repoRoot, { force: !$('[data-key="repoRoot"]', holder)?.value });
+  fill('buildArgs', sug.buildArgs);
+  fill('artifact', sug.artifact, { force: !$('[data-key="artifact"]', holder)?.value });
+  fill('extra', sug.extra, { force: !$('[data-key="extra"]', holder)?.value });
+  const toolEl = $('[data-key="buildTool"]', holder);
+  if (toolEl && sug.buildTool && (!toolEl.value || toolEl.value === 'maven')) toolEl.value = sug.buildTool;
+
+  // ---- 信息面板 ----
+  const g = r.git;
+  const mv = r.maven;
+  const rows = [];
+  if (g) {
+    rows.push(
+      `<div class="ib-row"><span class="k">git</span><span class="v">${esc(shortPath(g.root))}${
+        g.relToRoot && g.relToRoot !== '.' ? ` / ${esc(g.relToRoot)}` : ''
+      }</span></div>`,
+      `<div class="ib-row"><span class="k">分支</span><span class="v mono">${esc(g.current || '—')}${
+        g.dirty ? ' <span class="badge warn">有未提交改动</span>' : ''
+      }</span></div>`,
+      `<div class="ib-row"><span class="k">提交</span><span class="v mono">${esc(g.commit || '—')}</span></div>`
+    );
+  } else {
+    rows.push(`<div class="ib-row"><span class="k">git</span><span class="v muted">不是 git 仓库</span></div>`);
+  }
+  if (mv) {
+    rows.push(
+      `<div class="ib-row"><span class="k">Maven</span><span class="v mono">${esc(mv.groupId || '')}:${esc(
+        mv.artifactId || ''
+      )}${mv.version ? ':' + esc(mv.version) : ''}</span></div>`,
+      `<div class="ib-row"><span class="k">打包</span><span class="v mono">${esc(mv.packaging || 'jar')}${
+        mv.springBoot ? ' · spring-boot' : ''
+      }</span></div>`
+    );
+  } else if (r.gradle) {
+    rows.push(`<div class="ib-row"><span class="k">Gradle</span><span class="v mono">${esc(
+      (r.gradle.modules || []).join(', ') || '单工程'
+    )}</span></div>`);
+  } else {
+    rows.push(`<div class="ib-row"><span class="k">构建</span><span class="v muted">没找到 pom.xml / build.gradle</span></div>`);
+  }
+  if (r.extras?.length) {
+    rows.push(`<div class="ib-row"><span class="k">随包</span><span class="v mono">${esc(r.extras.join(', '))}</span></div>`);
+  }
+
+  const subs = r.subModules || [];
+  const subHtml = subs.length
+    ? `<div class="ib-sub"><span class="muted">这个目录下的模块，点一个直接用它：</span>
+        <div class="ib-chips">${subs
+          .map(
+            (m) =>
+              `<button type="button" class="ib-chip" data-sub="${esc(m.path)}"><b>${esc(
+                m.artifactId
+              )}</b><i>${esc(m.rel)}</i>${m.springBoot ? '<span class="badge ok">boot</span>' : ''}</button>`
+          )
+          .join('')}</div></div>`
+    : '';
+
+  box.innerHTML = `${rows.join('')}${subHtml}${
+    r.warnings?.length ? `<div class="ib-warn">${r.warnings.map((w) => `⚠ ${esc(w)}`).join('<br/>')}</div>` : ''
+  }`;
+
+  box.onclick = async (e) => {
+    const chip = e.target.closest('[data-sub]');
+    if (!chip) return;
+    const p = chip.dataset.sub;
+    const input = $('[data-key="path"]', holder);
+    if (input) input.value = p;
+    await fillFromInspect(holder, p, showErr);
+  };
+
+  setHelp('ok', `已读取：${shortPath(r.path)}${g ? ` · ${g.current}` : ''}${mv ? ` · ${mv.artifactId}` : ''}`);
+}
+
+/** 服务器侧目录浏览弹窗（浏览器拿不到本地绝对路径，所以自己列目录） */
+export function openDirPicker({ start = '', onPick } = {}) {
+  const mask = document.createElement('div');
+  mask.className = 'picker-mask';
+  let cur = start || '';
+  let shortcuts = [];
+
+  const paint = async (dir) => {
+    mask.innerHTML = `<div class="picker">
+      <div class="picker-head"><h3>选择代码目录</h3><button class="x" data-act="close">×</button></div>
+      <div class="picker-path"><input type="text" id="pkPath" value="${esc(dir || '')}" placeholder="直接粘贴路径也行" /></div>
+      <div class="picker-shortcuts" id="pkShort"></div>
+      <div class="picker-list" id="pkList"><span class="muted">读取中…</span></div>
+      <div class="picker-foot">
+        <span class="muted" id="pkHint"></span>
+        <div class="spacer"></div>
+        <button class="btn ghost sm" data-act="close">取消</button>
+        <button class="btn primary sm" data-act="use">使用此目录</button>
+      </div>
+    </div>`;
+    bind();
+    await load(dir);
+  };
+
+  const load = async (dir) => {
+    const list = $('#pkList', mask);
+    try {
+      const r = await api(`/api/fs?path=${encodeURIComponent(dir || '')}`);
+      cur = r.path;
+      shortcuts = r.shortcuts || [];
+      $('#pkPath', mask).value = r.path;
+      $('#pkShort', mask).innerHTML = shortcuts
+        .map((x) => `<button type="button" class="ib-chip sm" data-go="${esc(x.path)}">${esc(x.label)}</button>`)
+        .join('');
+      if (!r.exists) {
+        list.innerHTML = `<span class="muted">${esc(r.error || '目录不存在')}</span>`;
+        return;
+      }
+      const rows = [];
+      if (r.parent) {
+        rows.push(`<button type="button" class="pk-row up" data-go="${esc(r.parent)}"><span class="ic">↑</span><span class="nm">上一级</span></button>`);
+      }
+      for (const d of r.dirs) {
+        rows.push(`<button type="button" class="pk-row" data-go="${esc(d.path)}">
+          <span class="ic">${d.kind ? '▣' : '▸'}</span>
+          <span class="nm">${esc(d.name)}</span>
+          ${d.kind ? `<span class="badge">${esc(d.kind)}${d.artifactId ? ' · ' + esc(d.artifactId) : ''}</span>` : ''}
+          ${d.isGit ? '<span class="badge ok">git</span>' : ''}
+        </button>`);
+      }
+      list.innerHTML = rows.length ? rows.join('') : '<span class="muted">没有子目录</span>';
+      $('#pkHint', mask).textContent = r.path;
+    } catch (e) {
+      list.innerHTML = `<span class="muted">${esc(e.message)}</span>`;
+    }
+  };
+
+  const close = () => {
+    mask.remove();
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+
+  const bind = () => {
+    mask.onclick = async (e) => {
+      if (e.target === mask) return close();
+      const act = e.target.closest('[data-act]')?.dataset.act;
+      if (act === 'close') return close();
+      if (act === 'use') {
+        const v = $('#pkPath', mask).value.trim();
+        close();
+        onPick?.(v);
+        return;
+      }
+      const go = e.target.closest('[data-go]')?.dataset.go;
+      if (go) return load(go);
+    };
+    const input = $('#pkPath', mask);
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') load(input.value.trim());
+    };
+  };
+
+  document.addEventListener('keydown', onKey);
+  document.body.appendChild(mask);
+  paint(start || window.__dpdeck?.config?.workspace || '');
 }
