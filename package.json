@@ -1,6 +1,6 @@
 {
   "name": "dpdeck",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "description": "dpDeck · 多模块自动打包部署控制台（Web + MCP）",
   "type": "module",
