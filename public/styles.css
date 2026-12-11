@@ -215,6 +215,12 @@ body {
 }
 .mini:hover { color: var(--text); border-color: #36445a; }
 .mini:disabled { opacity: 0.55; cursor: progress; }
+.mini.on { color: var(--accent); border-color: rgba(53, 224, 161, 0.45); background: var(--accent-bg); }
+
+/* 部署关系分组切换条 */
+.group-toolbar { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.group-toolbar .muted { font-size: 11.5px; }
+.group-toolbar .grow { flex: 1; }
 
 .svc-list { list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; flex: 1; }
 
@@ -1048,6 +1054,45 @@ body {
 }
 .cb-item:has(input:checked) { border-color: rgba(53, 224, 161, 0.45); background: var(--accent-bg); color: var(--accent); }
 .cb-item input { accent-color: var(--accent); }
+
+/* 列表型多选（批量添加部署关系用） */
+.cl { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); overflow: hidden; }
+.cl-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel-2);
+}
+.cl-all { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; user-select: none; }
+.cl-all input { accent-color: var(--accent); margin: 0; }
+.cl-count { font-size: 11.5px; color: var(--muted-2); }
+.cl-search { margin-left: auto; width: 170px; padding: 4px 8px; font-size: 11.5px; }
+.cl-list { max-height: 280px; overflow: auto; padding: 4px; display: flex; flex-direction: column; gap: 1px; }
+.cl-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+}
+.cl-item[hidden] { display: none; }
+.cl-item:hover { background: var(--panel-2); }
+.cl-item:has(input:checked) { background: var(--accent-bg); }
+.cl-item input { accent-color: var(--accent); margin: 0; }
+.cl-name { font-family: var(--mono); color: var(--text); }
+.cl-sub {
+  margin-left: auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted-2);
+  font-size: 11px;
+}
 
 /* ==================== 路径选择 / 工程探测 ==================== */
 .path-row { display: flex; gap: 6px; align-items: center; }

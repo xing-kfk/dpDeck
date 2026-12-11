@@ -278,6 +278,29 @@ function renderFields(fields, vals, reflow, showErr) {
             } /><span>${esc(o.label)}</span></label>`
         )
         .join('')}</div>`;
+    } else if (f.type === 'checklist') {
+      // 列表型多选：选项多的时候比一排 chips 好认，带全选 / 清空 / 筛选
+      const sel = new Set(Array.isArray(v) ? v : []);
+      const opts = f.options || [];
+      input = `<div class="cl" data-cl="${f.key}">
+        <div class="cl-head">
+          <label class="cl-all"><input type="checkbox" data-cl-all="${f.key}" /> 全选</label>
+          <span class="cl-count" data-cl-count="${f.key}">已选 ${sel.size} / ${opts.length}</span>
+          ${opts.length > 6 ? `<input type="search" class="cl-search" data-cl-search="${f.key}" placeholder="筛选…" />` : ''}
+        </div>
+        <div class="cl-list">
+          ${opts
+            .map(
+              (o) => `<label class="cl-item" data-text="${esc(`${o.label} ${o.sub || ''}`.toLowerCase())}">
+                <input type="checkbox" data-key="${f.key}" value="${esc(o.value)}" ${sel.has(o.value) ? 'checked' : ''} />
+                <span class="cl-name">${esc(o.label)}</span>
+                ${o.sub ? `<span class="cl-sub" title="${esc(o.sub)}">${esc(o.sub)}</span>` : ''}
+                ${o.tag ? `<span class="badge">${esc(o.tag)}</span>` : ''}
+              </label>`
+            )
+            .join('')}
+        </div>
+      </div>`;
     } else if (f.type === 'path' || f.picker) {
       input = `<div class="path-row">
         <input type="text" data-key="${f.key}" value="${esc(v)}" placeholder="${esc(f.placeholder || '/path/to/code')}" />
@@ -308,14 +331,60 @@ function renderFields(fields, vals, reflow, showErr) {
   // 有分支字段就先把真实分支灌进下拉
   if (fields.some((f) => f.type === 'branch')) setTimeout(() => loadBranchOptions(holder), 0);
 
+  /** 列表型多选：刷新「已选 n / N」和全选框状态（只看没被筛选隐藏的） */
+  const syncChecklist = (key) => {
+    const box = $(`[data-cl="${key}"]`, holder);
+    if (!box) return;
+    const items = $$('.cl-item', box).filter((el) => !el.hidden);
+    const boxes = items.map((el) => $('input[type="checkbox"]', el)).filter(Boolean);
+    const checked = boxes.filter((c) => c.checked).length;
+    const all = $(`[data-cl-all="${key}"]`, box);
+    if (all) {
+      all.checked = boxes.length > 0 && checked === boxes.length;
+      all.indeterminate = checked > 0 && checked < boxes.length;
+    }
+    const count = $(`[data-cl-count="${key}"]`, box);
+    if (count) {
+      const total = $$('.cl-item', box).length;
+      count.textContent = `已选 ${$$('input[type="checkbox"][data-key]', box).filter((c) => c.checked).length} / ${total}${
+        items.length !== total ? `（筛选出 ${items.length}）` : ''
+      }`;
+    }
+  };
+
   holder.addEventListener('change', (e) => {
+    const allKey = e.target.dataset.clAll;
+    if (allKey) {
+      // 全选 / 取消全选：只作用于当前筛选出来的项
+      const box = $(`[data-cl="${allKey}"]`, holder);
+      $$('.cl-item', box)
+        .filter((el) => !el.hidden)
+        .forEach((el) => {
+          const c = $('input[type="checkbox"]', el);
+          if (c) c.checked = e.target.checked;
+        });
+      syncChecklist(allKey);
+      return;
+    }
     const key = e.target.dataset.key;
+    if (key && e.target.closest('[data-cl]')) syncChecklist(key);
     const field = fields.find((f) => f.key === key);
     // 选了模块：分支下拉跟着换（模块可能在不同仓库）
     if (key === 'moduleId' && fields.some((f) => f.type === 'branch')) {
       loadBranchOptions(holder);
     }
     if (field?.reflow) reflow();
+  });
+
+  holder.addEventListener('input', (e) => {
+    const key = e.target.dataset.clSearch;
+    if (!key) return;
+    const q = String(e.target.value || '').trim().toLowerCase();
+    const box = $(`[data-cl="${key}"]`, holder);
+    $$('.cl-item', box).forEach((el) => {
+      el.hidden = !!q && !el.dataset.text.includes(q);
+    });
+    syncChecklist(key);
   });
 
   holder.addEventListener('click', async (e) => {
@@ -379,7 +448,7 @@ function collect(fields, grid, base) {
     const el = $(`[data-key="${f.key}"]`, grid);
     if (!el) continue;
     const raw = el.value;
-    if (f.type === 'checkboxes') {
+    if (f.type === 'checkboxes' || f.type === 'checklist') {
       out[f.key] = $$('input[type="checkbox"]', grid)
         .filter((c) => c.dataset.key === f.key && c.checked)
         .map((c) => c.value);

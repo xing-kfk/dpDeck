@@ -480,9 +480,11 @@ export async function scanCode() {
 }
 
 /* ==================== 部署关系 ==================== */
-function targetTable(list) {
+function targetTable(list, { showServer = false, showEnv = true } = {}) {
   return `<div class="table-wrap"><table class="table">
-    <thead><tr><th>模块</th><th>环境</th><th>分支</th><th>jar 目录</th><th>执行命令</th><th>端口</th><th></th></tr></thead>
+    <thead><tr><th>模块</th>${showServer ? '<th>服务器</th>' : ''}${
+      showEnv ? '<th>环境</th>' : ''
+    }<th>分支</th><th>jar 目录</th><th>执行命令</th><th>端口</th><th></th></tr></thead>
     <tbody>
       ${list
         .map(
@@ -493,7 +495,12 @@ function targetTable(list) {
           </div>
           <div class="path">${esc(t.modulePath ? shortPath(t.modulePath) : '')}</div>
         </td>
-        <td><span class="badge">${esc(t.env || '未分组')}</span></td>
+        ${
+          showServer
+            ? `<td><div class="title-line">${esc(t.serverName)}</div><div class="path">${esc(t.serverHost || '')}</div></td>`
+            : ''
+        }
+        ${showEnv ? `<td><span class="badge">${esc(t.env || '未分组')}</span></td>` : ''}
         <td class="mono">${esc(t.branch || 'auto')}</td>
         <td class="path wrap" title="${esc(t.remoteDirResolved)}">${esc(shortPath(t.remoteDirResolved) || '—')}</td>
         <td class="path wrap" title="${esc(`cd ${t.workDirResolved || ''} && ${t.startCommand || ''}`)}">${esc(
@@ -531,27 +538,64 @@ export function renderTargetsPage() {
     return;
   }
 
-  panel.innerHTML = srvList
-    .map((srv) => {
-      const rows = list.filter((t) => t.serverId === srv.id);
-      if (!rows.length) return '';
-      return `<div class="group">
+  // 默认按环境分组（同一环境一起发），可以切回按服务器
+  const mode = localStorage.getItem('dpdeck.targetGroup') === 'server' ? 'server' : 'env';
+  const byName = (a, b) => String(a).localeCompare(String(b), 'zh-Hans-CN');
+  const sortRows = (rows) =>
+    [...rows].sort((a, b) => byName(a.serverName, b.serverName) || byName(a.moduleName, b.moduleName));
+
+  const groups =
+    mode === 'env'
+      ? [...new Set(list.map((t) => t.env || ''))]
+          .sort((a, b) => (a === '' ? 1 : b === '' ? -1 : byName(a, b)))
+          .map((env) => ({
+            key: env || '__none__',
+            name: env || '未分组',
+            sub: '',
+            rows: sortRows(list.filter((t) => (t.env || '') === env)),
+          }))
+      : srvList
+          .map((srv) => ({
+            key: srv.id,
+            name: srv.label || srv.name,
+            badge: srv.transport,
+            sub: `${srv.user}@${srv.host} · ${srv.baseDir}`,
+            rows: sortRows(list.filter((t) => t.serverId === srv.id)),
+          }))
+          .filter((g) => g.rows.length);
+
+  panel.innerHTML = `<div class="row group-toolbar">
+      <span class="muted">分组</span>
+      <button class="mini ${mode === 'env' ? 'on' : ''}" data-group="env">按环境</button>
+      <button class="mini ${mode === 'server' ? 'on' : ''}" data-group="server">按服务器</button>
+      <span class="grow"></span>
+      <span class="muted">${list.length} 条部署关系 · ${groups.length} 组</span>
+    </div>
+    ${groups
+      .map(
+        (g) => `<div class="group">
         <div class="group-head">
-          <span class="group-name">${esc(srv.label || srv.name)}
-            <span class="badge ${srv.transport === 'local' ? 'warn' : ''}">${esc(srv.transport)}</span>
+          <span class="group-name">${esc(g.name)}
+            ${g.badge ? `<span class="badge ${g.badge === 'local' ? 'warn' : ''}">${esc(g.badge)}</span>` : ''}
           </span>
-          <span class="group-host">${esc(srv.user)}@${esc(srv.host)} · ${esc(srv.baseDir)}</span>
-          <span class="group-count">${rows.length} 个模块</span>
+          ${g.sub ? `<span class="group-host">${esc(g.sub)}</span>` : ''}
+          <span class="group-count">${g.rows.length} 条</span>
         </div>
-        ${targetTable(rows)}
-      </div>`;
-    })
-    .join('');
+        ${targetTable(g.rows, { showServer: mode === 'env', showEnv: mode === 'server' })}
+      </div>`
+      )
+      .join('')}`;
 
   panel.onclick = async (e) => {
+    const gBtn = e.target.closest('[data-group]');
+    if (gBtn) {
+      localStorage.setItem('dpdeck.targetGroup', gBtn.dataset.group);
+      return renderTargetsPage();
+    }
     const btn = e.target.closest('[data-act]');
     if (!btn) return;
-    const id = btn.closest('tr').dataset.id;
+    const id = btn.closest('tr')?.dataset.id;
+    if (!id) return;
     if (btn.dataset.act === 'edit') return editTarget(id);
     if (btn.dataset.act === 'del') {
       if (!confirm('删除这条部署关系？')) return;
@@ -656,10 +700,16 @@ export async function bulkTarget() {
       {
         key: 'moduleIds',
         label: '模块（可多选）',
-        type: 'checkboxes',
+        type: 'checklist',
         required: true,
         full: true,
-        options: mods.map((m) => ({ value: m.id, label: m.label || m.name })),
+        help: '勾选要挂到这台服务器上的模块；已有同名关系的会自动跳过',
+        options: mods.map((m) => ({
+          value: m.id,
+          label: m.label || m.name,
+          sub: m.path ? shortPath(m.path) : '',
+          tag: m.artifact && m.artifact !== 'target/*.jar' ? '多模块产物' : '',
+        })),
       },
       { key: 'env', label: '环境分组', type: 'text', placeholder: 'test' },
       { key: 'branch', label: '分支', type: 'text', placeholder: 'develop / auto' },
@@ -669,7 +719,7 @@ export async function bulkTarget() {
         type: 'text',
         full: true,
         placeholder: '{baseDir}/{env}/{module}',
-        help: '占位符：{baseDir} {env} {module}；留空用默认',
+        help: '占位符：{baseDir} {env} {module} {branch} {port}；留空用默认。模板会原样保存，部署时才渲染——以后改服务器部署根目录或环境名不用回来逐条改',
       },
     ],
     values: { remoteDirTemplate: '{baseDir}/{env}/{module}' },

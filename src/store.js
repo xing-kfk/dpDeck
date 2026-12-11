@@ -475,12 +475,9 @@ export class Store {
         skipped.push(mod.name);
         continue;
       }
-      const dirName = slug(mod.name) || 'app';
-      const remoteDir = template(remoteDirTemplate || `${srv.baseDir}/${env || 'default'}/${dirName}`, {
-        baseDir: srv.baseDir,
-        env: env || 'default',
-        module: dirName,
-      });
+      // 模板原样存：{baseDir} {env} {module} {branch} {port} 这些占位符在 resolveTarget 时才渲染，
+      // 存的时候渲染掉的话，以后改服务器 baseDir / 改环境名就全得手工改一遍
+      const remoteDir = String(remoteDirTemplate || '').trim();
       const tgt = {
         id: `tgt_${shortId(5)}`,
         serverId,
