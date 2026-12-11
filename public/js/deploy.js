@@ -22,6 +22,9 @@ let refreshTimer = null;
 
 /** 这么久的 run 才值得恢复到页面上（跟历史保留期无关，纯页面显示窗口） */
 const RESTORE_WINDOW_MS = 30 * 60 * 1000;
+/** 发包详情结束后的自动关闭时间：成功留 10s，失败留 1min */
+const SUCCESS_CLOSE_MS = 10 * 1000;
+const FAIL_CLOSE_MS = 60 * 1000;
 
 /* ==================== 列表 ==================== */
 export function renderDeployPage() {
@@ -476,6 +479,11 @@ function applyRun(c) {
         S.streams.delete(run.id);
       }, 1200);
     }
+    // 发包详情自动收起：成功 10s、失败（含超时/取消）1min，给用户看一眼结果的时间
+    if (!c.autoCloseTimer) {
+      const delay = st === 'success' ? SUCCESS_CLOSE_MS : FAIL_CLOSE_MS;
+      c.autoCloseTimer = setTimeout(() => closeRun(run.id, { auto: true }), delay);
+    }
     maybeFinishBatch();
   }
 }
@@ -605,10 +613,12 @@ async function cancelRun(runId) {
 /**
  * 关闭一条进度卡片：部署在后台照常跑完，只是页面上不再跟踪。
  * 关闭前把现场存档，之后在「历史」页可以详细查看（已成功的只留一条摘要）。
+ * auto=true 是「结束后自动收起」，不弹提示（多张卡一起收时就太吵了）。
  */
-async function closeRun(runId) {
+async function closeRun(runId, { auto = false } = {}) {
   const card = S.cardMap.get(runId);
   if (!card) return;
+  clearTimeout(card.autoCloseTimer);
   try {
     const r = await api(`/api/runs/${runId}/close`, { method: 'POST' });
     const es = S.streams.get(runId);
@@ -620,9 +630,10 @@ async function closeRun(runId) {
     S.cardMap.delete(runId);
     S.dismissed.add(runId); // 关掉就是不要了，轮询别再捞回来
     updateRunsDock();
+    if (auto) return;
     toast(r.hasDetail ? '已关闭，可在「历史」页查看详细日志' : '已关闭（已完成，只留一条摘要）', 'ok');
   } catch (e) {
-    toast(`关闭失败：${e.message}`, 'err');
+    if (!auto) toast(`关闭失败：${e.message}`, 'err');
   }
 }
 
