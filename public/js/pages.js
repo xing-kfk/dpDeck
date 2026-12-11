@@ -145,9 +145,9 @@ export function renderModulesPage() {
   const scanBox = $('#scanBox', panel);
   if (!list.length) {
     panel.innerHTML = emptyCta('还没有代码模块', '每个后台模块登记一次本地代码路径，dpDeck 才知道去哪里打包。', [
-      '1. 点「扫描仓库批量导入」，选一个目录自动发现 Maven/Gradle 模块',
+      '1. 点「扫描仓库批量导入」，选一个目录，按聚合工程批量导入',
       '2. 或手动新增，填本地路径',
-      '3. 产物 glob 一般填 target/*.jar',
+      '3. 产物 glob 一般填 target/*.jar（多模块工程填 <子模块>/target/xxx-*.jar）',
     ]);
     if (scanBox) panel.prepend(scanBox);
     return;
@@ -266,7 +266,7 @@ export async function scanCode() {
   box.innerHTML = `<div class="row">
       <span class="muted">扫描目录</span>
       <div class="path-row">
-        <input type="text" id="scanPath" value="${esc(def)}" placeholder="要扫描的仓库/目录绝对路径"
+        <input type="text" id="scanPath" value="${esc(def)}" placeholder="要扫描的目录绝对路径（可以是一堆仓库的父目录）"
           title="默认是代码根目录（页头显示的那个），可以改成任意目录" />
         <button class="mini" id="scanPick" title="调起系统自带的文件夹选择框">选择…</button>
       </div>
@@ -278,13 +278,14 @@ export async function scanCode() {
 
   const pathEl = $('#scanPath', box);
   const res = $('#scanResult', box);
-  let mods = []; // 最近一次扫描结果
+  let projs = []; // 最近一次扫描出的工程
   let root = '';
   const justImported = new Set(); // 本次会话里刚导入的（服务端标记要等下次扫描才更新）
 
-  let onlyBoot = true; // 默认只看可部署的（spring-boot 可执行 jar），库/中间模块折叠起来
-  const isPending = (m) => !m.imported && !justImported.has(m.path);
-  const visibleOf = () => (onlyBoot ? mods.filter((m) => m.springBoot) : mods);
+  const isPending = (p) => !p.imported && !justImported.has(p.path);
+  /** 只有「单产物」工程能一键导入；多产物要选发哪个（方案待定），纯库没有可执行 jar */
+  const importable = (p) => !p.library && p.deployables.length === 1;
+  const pendingImportable = () => projs.filter((p) => isPending(p) && importable(p));
 
   const imp = async (list, btn) => {
     if (!list.length) return;
@@ -292,15 +293,17 @@ export async function scanCode() {
     const old = btn.textContent;
     btn.textContent = '导入中…';
     try {
-      for (const m of list) {
+      for (const p of list) {
+        const d = p.deployables[0];
         await api('/api/modules', {
           method: 'POST',
           body: {
-            name: m.artifactId,
-            label: m.name || m.artifactId,
-            path: m.path,
-            artifact: 'target/*.jar',
-            build: { tool: m.packaging === 'gradle' ? 'gradle' : 'maven', args: ['-DskipTests'], command: '' },
+            name: p.artifactId,
+            label: p.name || p.artifactId,
+            path: p.path, // 模块路径 = 聚合工程根，构建时整工程打包
+            artifact: d.glob, // 产物 glob 相对工程根，已按 finalName 推导
+            // args 留空：buildCommand 里 maven 分支已经内置 -DskipTests，再填会重复
+            build: { tool: p.tool === 'gradle' ? 'gradle' : 'maven', args: [], command: '' },
           },
         });
       }
@@ -309,55 +312,77 @@ export async function scanCode() {
       btn.textContent = old;
       return toast(e.message, 'err');
     }
-    list.forEach((m) => justImported.add(m.path));
-    toast(`已导入 ${list.length} 个模块`, 'ok');
+    list.forEach((p) => justImported.add(p.path));
+    toast(`已导入 ${list.length} 个工程`, 'ok');
     paintResult();
     changed(); // 列表重绘时会把这个扫描面板原样放回去
   };
 
   const paintResult = () => {
-    const visible = visibleOf();
-    const pending = visible.filter(isPending);
-    const bootCount = mods.filter((m) => m.springBoot).length;
-    const hidden = mods.length - visible.length;
-    res.innerHTML = `<div class="row">
-        <span class="muted">在 ${esc(shortPath(root))} 找到 ${mods.length} 个模块（可部署 ${bootCount} 个）${
-          visible.length && !pending.length ? ' · 都已导入' : ''
-        }</span>
-        <label class="scan-toggle" title="只看打了 spring-boot 可执行 jar 的模块；库/中间模块一般不用部署">
-          <input type="checkbox" id="scanOnlyBoot" ${onlyBoot ? 'checked' : ''} /> 只看可部署
-        </label>
-        ${pending.length ? `<button class="btn primary sm" id="impAll">导入 ${pending.length} 个</button>` : ''}
-      </div>
-      ${
-        visible.length
-          ? `<div class="scan-list">${visible
-              .map((m) => {
-                const done = !isPending(m);
-                const bootTag = !onlyBoot && m.springBoot ? ' <span class="badge ok">boot</span>' : '';
-                return `<span class="scan-item ${done ? 'imported' : ''}" data-path="${esc(m.path)}">${esc(
-                  m.rel || m.artifactId
-                )}${done ? ' · 已存在' : ''}${bootTag}</span>`;
-              })
-              .join('')}</div>`
-          : `<span class="msg muted">${
-              onlyBoot ? '这里没有 spring-boot 可部署模块，取消勾选看看全部模块' : '没有模块'
-            }</span>`
-      }
-      ${hidden > 0 ? `<span class="msg muted">已隐藏 ${hidden} 个库/中间模块，取消勾选可显示</span>` : ''}`;
+    const pending = pendingImportable();
+    const singles = projs.filter((p) => importable(p)).length;
+    const multis = projs.filter((p) => !p.library && p.deployables.length > 1).length;
+    const libs = projs.filter((p) => p.library).length;
 
-    const toggle = $('#scanOnlyBoot', res);
-    if (toggle) {
-      toggle.onchange = () => {
-        onlyBoot = toggle.checked;
-        paintResult();
-      };
-    }
+    res.innerHTML = `<div class="row">
+        <span class="muted">在 ${esc(shortPath(root))} 找到 ${projs.length} 个工程：
+          单产物 ${singles} 个${multis ? ` · 多产物 ${multis} 个` : ''}${libs ? ` · 纯库 ${libs} 个` : ''}</span>
+        ${pending.length ? `<button class="btn primary sm" id="impAll">导入 ${pending.length} 个单产物工程</button>` : ''}
+      </div>
+      <div class="scan-projects">
+        ${projs
+          .map((p) => {
+            const done = !isPending(p);
+            const n = p.deployables.length;
+            const badge = p.library
+              ? '<span class="badge">纯库</span>'
+              : n === 1
+                ? '<span class="badge ok">1 个产物</span>'
+                : `<span class="badge warn">${n} 个产物</span>`;
+            const btn =
+              p.library || n !== 1
+                ? ''
+                : done
+                  ? '<span class="badge">已导入</span>'
+                  : '<button class="mini" data-act="imp">导入</button>';
+            const arts = p.library
+              ? '<span class="msg muted">没有 spring-boot 可执行 jar（框架/公共库工程）</span>'
+              : p.deployables
+                  .map(
+                    (d) => `<div class="scan-art">
+                      <span class="scan-art-mod">${esc(d.rel)}</span>
+                      <span class="scan-art-glob" title="相对工程根的产物 glob">${esc(d.glob)}</span>
+                      ${d.verified ? '<span class="badge ok" title="target 里已有匹配的 jar">已验证</span>' : ''}
+                    </div>`
+                  )
+                  .join('');
+            const hint =
+              !p.library && n > 1
+                ? '<span class="msg muted">一个工程打出多个可执行 jar（job / facade / sidecar…），发哪个需要选——方案待定，暂不能一键导入</span>'
+                : '';
+            return `<div class="scan-proj ${done ? 'imported' : ''}" data-path="${esc(p.path)}">
+              <div class="scan-proj-head">
+                <b>${esc(p.artifactId)}</b>
+                ${badge}
+                <span class="path" title="${esc(p.path)}">${esc(p.rel || p.path)}</span>
+                <span class="muted">${p.moduleCount} 个子模块</span>
+                <span class="grow"></span>
+                ${btn}
+              </div>
+              <div class="scan-proj-arts">${arts}</div>
+              ${hint}
+            </div>`;
+          })
+          .join('')}
+      </div>`;
+
     const all = $('#impAll', res);
     if (all) all.onclick = () => imp(pending, all);
-    $$('.scan-item:not(.imported)', res).forEach((chip) => {
-      const m = mods.find((x) => x.path === chip.dataset.path);
-      if (m) chip.onclick = () => imp([m], chip);
+    $$('.scan-proj', res).forEach((row) => {
+      const btn = $('[data-act="imp"]', row);
+      if (!btn) return;
+      const p = projs.find((x) => x.path === row.dataset.path);
+      if (p) btn.onclick = () => imp([p], btn);
     });
   };
 
@@ -378,11 +403,11 @@ export async function scanCode() {
       res.innerHTML = `<span class="msg bad">${esc(r.error)}</span>`;
       return;
     }
-    if (!r.modules?.length) {
-      res.innerHTML = `<span class="msg muted">${esc(shortPath(r.root || dir))} 下没找到 Maven/Gradle 模块</span>`;
+    if (!r.projects?.length) {
+      res.innerHTML = `<span class="msg muted">${esc(shortPath(r.root || dir))} 下没找到 Maven/Gradle 工程</span>`;
       return;
     }
-    mods = r.modules;
+    projs = r.projects;
     root = r.root || dir;
     justImported.clear();
     paintResult();

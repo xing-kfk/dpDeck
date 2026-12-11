@@ -289,7 +289,14 @@ export function createApi({ config, store, engine }) {
         const abs = absPath(searchParams.get('path') || '', base) || base;
         const r = scanModules(abs);
         const existing = new Set(config.data.modules.map((x) => x.path));
-        r.modules = r.modules.map((mm) => ({ ...mm, imported: existing.has(mm.path) }));
+        // 工程粒度：导入后模块 path 就是工程根，所以按工程根判「已导入」
+        r.projects = (r.projects || []).map((p) => ({ ...p, imported: existing.has(p.path) }));
+        const importedProjects = new Set(r.projects.filter((p) => p.imported).map((p) => p.path));
+        r.modules = r.modules.map((mm) => ({
+          ...mm,
+          // 子模块本身被登记过，或者它所属的工程根已被导入，都算已导入
+          imported: existing.has(mm.path) || (!!mm.project && importedProjects.has(mm.project)),
+        }));
         return json(res, 200, r), true;
       }
 

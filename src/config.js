@@ -101,6 +101,57 @@ function readGradleIncludeDirs(dir) {
   return [];
 }
 
+/** pom 里的 <finalName>（决定打出来的 jar 叫什么） */
+function readFinalName(pomFile) {
+  try {
+    const t = fs.readFileSync(pomFile, 'utf8').replace(/<!--[\s\S]*?-->/g, '');
+    const m = /<finalName>([^<]*)<\/finalName>/.exec(t);
+    return m ? m[1].trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+const isJarName = (f) => f.endsWith('.jar') && !f.endsWith('.original') && !f.endsWith('-sources.jar');
+
+/**
+ * 推导「某个可部署模块打出来的 jar」相对工程根的 glob。
+ *
+ * 优先用 <finalName>（driverCenter-${project.version} → driverCenter-*.jar），
+ * 没写就用 Maven 默认的 ${artifactId}-${version}.jar。属性占位符一律换成 *。
+ * 如果 target/ 里现成就有 jar，就顺手验证一下；推导的 pattern 对不上就退回 *.jar。
+ */
+function deriveJarGlob(moduleAbs, projectAbs, info) {
+  const rel = path.relative(projectAbs, moduleAbs).split(path.sep).join('/');
+  const prefix = rel ? `${rel}/target/` : 'target/';
+  const finalName = readFinalName(path.join(moduleAbs, 'pom.xml'));
+  let pattern;
+  if (finalName) {
+    pattern = finalName
+      .replace(/\$\{\s*parent\.artifactId\s*\}/g, info?.parentArtifactId || '*')
+      .replace(/\$\{[^}]*\}/g, '*');
+    if (!pattern.endsWith('.jar')) pattern += '.jar';
+  } else {
+    pattern = `${info?.artifactId || path.basename(moduleAbs)}-*.jar`;
+  }
+
+  let verified = false;
+  let existing = [];
+  try {
+    existing = fs.readdirSync(path.join(moduleAbs, 'target')).filter(isJarName);
+  } catch {
+    /* 还没构建过，正常 */
+  }
+  if (existing.length) {
+    verified = existing.some((j) => globMatch(pattern, j));
+    if (!verified) {
+      pattern = '*.jar'; // 推导错了，退回宽匹配（findArtifact 会排除 .original / -sources）
+      verified = true;
+    }
+  }
+  return { glob: `${prefix}${pattern}`, verified, existingJars: existing };
+}
+
 const PROJECT_MARKERS = ['pom.xml', 'build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'];
 const SCAN_SKIP_DIRS = new Set([
   'node_modules',
@@ -118,12 +169,15 @@ const SCAN_SKIP_DIRS = new Set([
 ]);
 
 /**
- * 扫描目录下的可部署模块 —— 只认「工程自己声明的子模块」。
+ * 扫描目录下的**聚合工程** —— 选择粒度是「一个工程」，不是「一个子模块」。
  *
- * 聚合工程（packaging=pom）按 <modules> 递归展开（含 ../ 这种跨目录声明）；
- * 磁盘上没被声明的目录一律不算，所以 agent/skills 下的 references 模板、.dpdeck/worktrees
- * 这类东西不会再混进来。选中的目录本身不是工程时（比如放了一堆仓库的目录），
- * 逐层往下找到工程根就停，不往工程里乱走。
+ * 每个工程根（有 pom/settings 的那一层）按 <modules> 声明递归展开（支持 ../ 跨目录声明），
+ * 磁盘上没被声明的目录一律不算（.dpdeck/worktrees、agent/skills 下的模板 pom 不会混进来）。
+ * 产物只认该工程里打了 spring-boot 可执行 jar 的模块；一个都没有时退回列出普通 jar 模块。
+ *
+ * 返回：
+ *   projects[]  工程列表，每项含 deployables[]（该工程能打出来、可部署的 jar）
+ *   modules[]   扁平子模块列表（兼容旧接口 / e2e）
  */
 export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
   const rootAbs = path.resolve(root);
@@ -142,21 +196,24 @@ export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
     return r && r !== '.' ? r : '';
   };
 
-  const addModule = (abs, info, packaging) => {
+  const addModule = (abs, info, packaging, project) => {
     if (seenModules.has(abs) || found.length >= maxModules) return;
     seenModules.add(abs);
-    found.push({
+    const mod = {
       path: abs,
       rel: relOf(abs),
       artifactId: info.artifactId,
       name: info.name || info.artifactId,
       packaging,
       springBoot: !!info.springBoot,
-    });
+      project: project ? project.path : null,
+    };
+    found.push(mod);
+    if (project) project.modules.push(mod);
   };
 
   /** 展开一个工程根：跟着声明走，不再扫描未声明的目录 */
-  const expand = (dir, depth) => {
+  const expand = (dir, depth, project) => {
     const abs = path.resolve(dir);
     if (depth > 16 || found.length >= maxModules || seenProjects.has(abs)) return;
     seenProjects.add(abs);
@@ -169,15 +226,16 @@ export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
           const sub = path.resolve(abs, decl.replace(/[\\/]?pom\.xml$/i, ''));
           if (!fs.existsSync(path.join(sub, 'pom.xml'))) {
             missing.push(relOf(sub) || sub);
+            project?.missing.push(relOf(sub) || sub);
             continue;
           }
-          expand(sub, depth + 1);
+          expand(sub, depth + 1, project);
         }
         return;
       }
       const info = readPom(pomFile);
       if (info && info.artifactId && info.packaging !== 'pom') {
-        addModule(abs, info, 'maven');
+        addModule(abs, info, 'maven', project);
         return;
       }
       // packaging=pom 却没声明任何 <module>：只能退回按目录找子工程，否则什么都扫不到
@@ -191,14 +249,15 @@ export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
         const sub = path.join(abs, rel);
         if (!fs.existsSync(sub)) {
           missing.push(relOf(sub) || sub);
+          project?.missing.push(relOf(sub) || sub);
           continue;
         }
-        addModule(sub, { artifactId: path.basename(sub), name: path.basename(sub), springBoot: true }, 'gradle');
+        addModule(sub, { artifactId: path.basename(sub), name: path.basename(sub), springBoot: true }, 'gradle', project);
       }
       return;
     }
     if (fs.existsSync(path.join(abs, 'build.gradle')) || fs.existsSync(path.join(abs, 'build.gradle.kts'))) {
-      addModule(abs, { artifactId: path.basename(abs), name: path.basename(abs), springBoot: true }, 'gradle');
+      addModule(abs, { artifactId: path.basename(abs), name: path.basename(abs), springBoot: true }, 'gradle', project);
     }
   };
 
@@ -211,13 +270,32 @@ export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
   };
   const hasMarker = (ents) => ents.some((e) => e.isFile() && PROJECT_MARKERS.includes(e.name));
 
+  /** 建一个工程条目（读根 pom 的坐标，失败就用目录名） */
+  const newProject = (dir) => {
+    const abs = path.resolve(dir);
+    const pomFile = path.join(abs, 'pom.xml');
+    const info = fs.existsSync(pomFile) ? readPom(pomFile) : null;
+    const proj = {
+      path: abs,
+      rel: relOf(abs),
+      name: info?.name || info?.artifactId || path.basename(abs),
+      artifactId: info?.artifactId || path.basename(abs),
+      packaging: info?.packaging || (fs.existsSync(pomFile) ? 'jar' : 'gradle'),
+      tool: fs.existsSync(pomFile) ? 'maven' : 'gradle',
+      modules: [],
+      deployables: [],
+      missing: [],
+    };
+    projects.push(proj);
+    return proj;
+  };
+
   /** 找工程根：这一层有 pom/settings 就当工程根，不再往下走 */
   const findProjects = (dir, depth) => {
     if (depth > maxDepth || found.length >= maxModules) return;
     const ents = readEnts(dir);
     if (hasMarker(ents)) {
-      projects.push(path.resolve(dir));
-      expand(dir, 0);
+      expand(dir, 0, newProject(dir));
       return;
     }
     for (const e of ents) {
@@ -233,8 +311,7 @@ export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
       if (!e.isDirectory() || SCAN_SKIP_DIRS.has(e.name)) continue;
       const sub = path.join(dir, e.name);
       if (hasMarker(readEnts(sub))) {
-        projects.push(path.resolve(sub));
-        expand(sub, 0);
+        expand(sub, 0, newProject(sub));
       } else {
         walkChildren(sub, depth + 1);
       }
@@ -242,6 +319,42 @@ export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
   };
 
   findProjects(rootAbs, 0);
+
+  // 每个工程算出「能打出来、可部署的 jar」
+  // 没展开出任何模块的（packaging=pom 又没声明 modules 的容器）不算工程，直接剔掉
+  const realProjects = projects.filter((p) => p.modules.length);
+  projects.length = 0;
+  projects.push(...realProjects);
+
+  for (const proj of projects) {
+    const boots = proj.modules.filter((m) => m.springBoot);
+    const picks = boots.length ? boots : proj.modules.filter((m) => m.packaging !== 'pom');
+    proj.deployables = picks.map((m) => {
+      const info = m.packaging === 'maven' ? readPom(path.join(m.path, 'pom.xml')) : null;
+      const { glob, verified, existingJars } =
+        m.packaging === 'maven'
+          ? deriveJarGlob(m.path, proj.path, info)
+          : { glob: `${path.relative(proj.path, m.path).split(path.sep).join('/') || '.'}/build/libs/*.jar`, verified: false, existingJars: [] };
+      return {
+        path: m.path,
+        rel: path.relative(proj.path, m.path).split(path.sep).join('/') || '.',
+        artifactId: m.artifactId,
+        name: m.name,
+        boot: !!m.springBoot,
+        finalName: m.packaging === 'maven' ? readFinalName(path.join(m.path, 'pom.xml')) : null,
+        glob,
+        verified,
+        existingJars,
+      };
+    });
+    proj.moduleCount = proj.modules.length;
+    proj.hasBoot = boots.length > 0;
+    // 一个可执行 jar 都没有、又是多个模块 = 纯库/框架工程（framework-develop 那种），
+    // 分不清该发哪个，不该被「导入全部」带进去；单模块的普通 jar 工程仍按可部署处理
+    proj.library = boots.length === 0 && proj.modules.length > 1;
+    delete proj.modules; // 前端只要数量和产物，扁平列表在 modules 里
+  }
+
   return { modules: found, error: null, root: rootAbs, gitRoot, projects, missing };
 }
 
