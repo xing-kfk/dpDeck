@@ -10,6 +10,7 @@ import { setupDemo } from '../scripts/gen-demo.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
+const PKG_VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 const PORT = 7821;
 const BASE = `http://127.0.0.1:${PORT}`;
 
@@ -77,7 +78,7 @@ async function main() {
     if (!up) throw new Error('服务未能启动');
 
     const health = await api('/api/health');
-    ok('健康检查返回版本号 0.2.x', /^0\.2\./.test(health.body.version), health.body.version);
+    ok(`健康检查版本号与 package.json 一致（${PKG_VERSION}）`, health.body.version === PKG_VERSION, health.body.version);
 
     // ---------- 三张表 ----------
     const b = await api('/api/bundle');
@@ -168,15 +169,30 @@ async function main() {
     const s2 = await put(`/api/servers/${sid}`, { name: 'e2e-srv', label: '改过的名字' });
     ok('修改服务器标签', s2.body.server?.label === '改过的名字', s2.body.server?.label);
 
-    const bulk = await post('/api/targets/bulk', { serverId: sid, moduleIds: [tUser.moduleId], env: 'e2e', branch: 'develop' });
+    const bulk = await post('/api/targets/bulk', {
+      serverId: sid,
+      moduleIds: [tUser.moduleId],
+      env: 'e2e',
+      branch: 'develop',
+      remoteDirTemplate: '{baseDir}/{env}/{module}',
+    });
     ok('批量添加部署关系', bulk.body.created?.length === 1, JSON.stringify(bulk.body));
-    ok('模板生成了远端目录', /\/data\/e2e\/e2e\//.test(bulk.body.created?.[0]?.remoteDir || ''), bulk.body.created?.[0]?.remoteDir);
+    // 模板必须原样入库：现在渲染掉的话，以后改服务器 baseDir / 改环境名就得逐条手改
+    ok(
+      '远端目录模板原样保存（不提前渲染）',
+      bulk.body.created?.[0]?.remoteDir === '{baseDir}/{env}/{module}',
+      bulk.body.created?.[0]?.remoteDir
+    );
     const bulk2 = await post('/api/targets/bulk', { serverId: sid, moduleIds: [tUser.moduleId], env: 'e2e' });
     ok('重复挂载被跳过', bulk2.body.created?.length === 0 && bulk2.body.skipped?.length === 1, JSON.stringify(bulk2.body));
 
     const newTgt = bulk.body.created?.[0];
     const preview = await api(`/api/targets/${newTgt.id}/preview`);
-    ok('预览能算出完整配置', preview.body.ok === true && !!preview.body.remoteDir, JSON.stringify(preview.body));
+    ok(
+      '预览把模板渲染成完整目录',
+      preview.body.ok === true && preview.body.remoteDir === '/data/e2e/e2e/user-service',
+      JSON.stringify(preview.body)
+    );
 
     const tUpd = await put(`/api/targets/${newTgt.id}`, { branch: 'main', port: 9999 });
     ok('修改部署关系分支/端口', tUpd.body.target?.branch === 'main' && tUpd.body.target?.port === 9999);

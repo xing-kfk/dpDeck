@@ -1,5 +1,5 @@
 /**
- * MCP 工具清单（单一来源：Web 端 /api/mcp 与 stdio server 共用）
+ * MCP 工具清单（单一来源：Web 端 /api/bundle 与 stdio server 共用）
  * v2：围绕 servers / modules / targets 三张表
  */
 export const TOOLS = [

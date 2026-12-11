@@ -454,7 +454,7 @@ stdio 模式的 MCP server，供 Claude Code / Cursor / WorkBuddy / Codex 等客
 用法:
   node mcp/dpdeck-mcp.js                 # 标准 stdio 模式
   DPDECK_URL=http://127.0.0.1:7788 ...   # 指定后端
-  DPDECK_CONFIG=/path/dpdeck.yaml ...    # 后端自启时使用的配置
+  DPDECK_CONFIG=/path/dpdeck.db ...      # 后端自启时使用的配置（.db 或 .json 种子）
 
 工具: ${TOOLS.map((t) => t.name).join(', ')}
 `);

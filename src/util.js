@@ -23,10 +23,6 @@ export function shortId(n = 6) {
   return crypto.randomBytes(8).toString('base64url').replace(/[-_]/g, '').slice(0, n);
 }
 
-export function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
 const ANSI = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07/g;
 export function stripAnsi(s) {
   return String(s ?? '').replace(ANSI, '');
@@ -38,16 +34,6 @@ export function fmtMs(ms) {
   if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
   const m = Math.floor(ms / 60000);
   return `${m}m${Math.round((ms % 60000) / 1000)}s`;
-}
-
-export function sha256File(file) {
-  return new Promise((resolve, reject) => {
-    const h = crypto.createHash('sha256');
-    const st = fs.createReadStream(file);
-    st.on('error', reject);
-    st.on('data', (d) => h.update(d));
-    st.on('end', () => resolve(h.digest('hex')));
-  });
 }
 
 /** 单行尾缓冲：把 chunk 拆成完整行，返回 [lines, restBuffer] */
@@ -198,10 +184,6 @@ export function which(bin) {
     }
   }
   return null;
-}
-
-export function isEmpty(v) {
-  return v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
 }
 
 export function deepMerge(base, over) {

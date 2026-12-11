@@ -10,7 +10,7 @@ import { exec, spawnStream, stripAnsi, which } from './util.js';
  * - local：本机目录，用于本地联调与 Demo（无需真服务器即可完整跑通流水线）
  *
  * 登录方式优先级：
- *   1. 配了密码 → 密码认证（sshpass -e 优先，没有 sshpass 就用 SSH_ASKPASS）
+ *   1. 配了密码 → 密码认证（SSH_ASKPASS 优先，老版本 ssh 才退回 sshpass -e）
  *   2. 配了私钥 → 私钥认证
  *   3. 都没配   → 交给 ssh-agent / ~/.ssh/config
  * 密码只在子进程的环境变量里出现，不会进命令行参数（ps 看不到），也不会落到日志里。
@@ -305,16 +305,6 @@ export class Transport {
   async exists(remoteFile) {
     const r = await this.run(`test -e ${q(remoteFile)} && echo yes || echo no`);
     return stripAnsi(r.stdout).includes('yes');
-  }
-
-  async killPid(pid) {
-    if (!pid) return;
-    await this.run(`kill ${Number(pid)} 2>/dev/null; sleep 1; kill -9 ${Number(pid)} 2>/dev/null; true`);
-  }
-
-  async removeDir(dir) {
-    if (!dir || dir === '/' || dir.length < 4) return;
-    await this.run(`rm -rf ${q(dir)}`);
   }
 
   async probe() {

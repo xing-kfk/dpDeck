@@ -63,9 +63,21 @@ export function createApi({ config, store, engine }) {
     const { pathname, searchParams } = url;
     if (!pathname.startsWith('/api/')) return false;
 
-    res.setHeader('access-control-allow-origin', '*');
-    res.setHeader('access-control-allow-headers', 'content-type');
-    res.setHeader('access-control-allow-methods', 'GET,POST,PUT,DELETE,OPTIONS');
+    // 这是一个能登服务器、能触发部署的接口，所以不做开放 CORS：
+    // 页面和后端同源，本来就不需要跨域；curl / MCP / node fetch 不带 Origin，直接放行。
+    // 带 Origin 的只认同源 —— 否则用户随便打开一个网页就能往本机 7788 发部署请求。
+    const origin = req.headers.origin;
+    if (origin) {
+      let originHost = '';
+      try {
+        originHost = new URL(origin).host;
+      } catch {
+        /* 非法 Origin，当作跨站 */
+      }
+      if (originHost !== req.headers.host) {
+        return json(res, 403, { error: '跨站请求已拒绝' }), true;
+      }
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -86,7 +98,7 @@ export function createApi({ config, store, engine }) {
           pid: process.pid,
           uptimeSec: Math.round(process.uptime()),
           configFile: config.file,
-          legacyFile: config.legacyFile,
+          seededFrom: config.seededFrom,
           workspace: config.data.workspace,
           configError: config.error,
           active: engine.active.size,
@@ -168,11 +180,11 @@ export function createApi({ config, store, engine }) {
 
       /* ==================== 目录浏览 / 工程探测 ==================== */
       if (root === 'fs' && !id && m === 'GET') {
-        const p = absPath(new URL(req.url, 'http://x').searchParams.get('path') || config.data.workspace || '.', base);
+        const p = absPath(searchParams.get('path') || config.data.workspace || '.', base);
         const r = listDir(p);
         return json(res, 200, { ...r, shortcuts: fsShortcuts(config.data.workspace) }), true;
       }
-      /* 系统原生「选择文件夹」：只给本机、同源的页面用 */
+      /* 系统原生「选择文件夹」：只给本机访问用（跨站请求已在入口统一拒绝） */
       if (root === 'pick-dir' && !id && m === 'POST') {
         const remote = req.socket?.remoteAddress || '';
         const isLocal = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
@@ -182,18 +194,6 @@ export function createApi({ config, store, engine }) {
             supported: false,
             reason: '不是从本机访问，系统选择框会开在服务器上，没法用',
           }), true;
-        }
-        const origin = req.headers.origin;
-        if (origin) {
-          let originHost = '';
-          try {
-            originHost = new URL(origin).host;
-          } catch {
-            /* 非法 Origin，当作跨站 */
-          }
-          if (originHost !== req.headers.host) {
-            return json(res, 200, { ok: false, supported: false, reason: '跨站请求已拒绝' }), true;
-          }
         }
         const body = await readJson(req);
         const start = body.start ? absPath(body.start, base) : config.data.workspace || '';
@@ -396,10 +396,6 @@ export function createApi({ config, store, engine }) {
         return json(res, 200, { history: store.recentHistory(Number(searchParams.get('limit') || 40)) }), true;
       }
 
-      if (root === 'mcp') {
-        return json(res, 200, { script: MCP_SCRIPT, url: 'http://127.0.0.1:7788', tools: TOOLS }), true;
-      }
-
       return json(res, 404, { error: `未知接口 ${pathname}` }), true;
     } catch (e) {
       return json(res, 400, { error: e.message }), true;
@@ -487,4 +483,4 @@ async function waitRuns(store, ids, timeoutSec) {
   }
 }
 
-export { json, readJson, VERSION };
+export { VERSION };

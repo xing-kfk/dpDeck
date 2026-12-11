@@ -6,13 +6,13 @@
  *   targets  —— 部署关系（某台服务器上的某个模块：分支、远端目录、启动脚本、端口、日志）
  *
  * 落盘：SQLite（dpdeck.db，见 src/db.js），一次 CRUD = 一个事务。
- * 旧的 dpdeck.json / dpdeck.yaml 只在库为空时作为种子导入一次，之后不再读它。
- * 需要给团队共享/进 git 时，用「导出 JSON」把当前库导成 dpdeck.json。
+ * v1 的 YAML 配置（services × envs）已不再支持；现在只认 v2 的 JSON 种子，
+ * 且只在库为空时导入一次，之后不再读它。需要给团队共享/进 git 时，
+ * 用「导出 JSON」把当前库导成 dpdeck.json。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { expandHome, deepMerge, shortId } from './util.js';
-import { parseConfigText } from './yaml.js';
 import { isEmpty, openDb, readAll, sqliteHint, writeAll } from './db.js';
 import { decryptSecret, encryptSecret, hasSecret } from './secret.js';
 import {
@@ -25,7 +25,8 @@ import {
   template,
 } from './config.js';
 
-export const SEED_FILES = ['dpdeck.json', 'dpdeck.yaml', 'dpdeck.yml'];
+/** 库为空时自动找的种子文件（只在项目根 / 数据目录里找） */
+export const SEED_FILES = ['dpdeck.json'];
 export const DB_FILE = 'dpdeck.db';
 
 const slug = (s) =>
@@ -45,7 +46,7 @@ function pick(obj, keys) {
 /**
  * 解析存储路径
  *  --config 给 .db/.sqlite   → 就是数据库文件
- *  --config 给 .json/.yaml   → 当作种子（导入用），数据库放同目录 <name>.db
+ *  --config 给 .json         → 当作种子（导入用），数据库放同目录 <name>.db
  *  不给                      → <baseDir>/.dpdeck/dpdeck.db（本地数据目录，git 忽略）
  *
  * 数据目录（DATABASE_DIR）用来放数据库和运行时文件，启动时自动创建；
@@ -57,8 +58,11 @@ function resolvePaths(file, baseDir) {
   const abs = file ? expandHome(file, baseDir) : null;
   if (abs && /\.(db|sqlite|sqlite3)$/i.test(abs)) return { dbFile: abs, seedFile: null };
   if (abs) {
+    if (!/\.json$/i.test(abs)) {
+      throw new Error(`--config 只支持 .db（数据库）或 .json（v2 种子）：${abs}`);
+    }
     // 给了种子文件：库名跟着种子走（x/dpdeck.demo.json → x/dpdeck.demo.db）
-    const base = path.basename(abs).replace(/\.(json|ya?ml)$/i, '');
+    const base = path.basename(abs).replace(/\.json$/i, '');
     return { dbFile: path.join(path.dirname(abs), `${base}.db`), seedFile: abs };
   }
   // 默认：项目内的本地数据目录（已 gitignore），没有就建，避免把 db 丢在仓库根
@@ -73,15 +77,22 @@ function resolvePaths(file, baseDir) {
 export class Store {
   constructor({ file, baseDir } = {}) {
     this.baseDir = baseDir || process.cwd();
-    const { dbFile, seedFile } = resolvePaths(file, this.baseDir);
-    this.dbFile = dbFile;
-    this.seedFile = seedFile;
-    this.file = dbFile; // 对外统一用 file 表示存储位置
-    this.legacyFile = null;
+    this.dbFile = null;
+    this.seedFile = null;
+    this.file = null; // 对外统一用 file 表示存储位置
+    this.seededFrom = null; // 本次启动从哪个种子文件导入过（只导入一次）
     this.db = null;
     this.data = this.empty();
     this.error = null;
-    this.load();
+    try {
+      const { dbFile, seedFile } = resolvePaths(file, this.baseDir);
+      this.dbFile = dbFile;
+      this.seedFile = seedFile;
+      this.file = dbFile;
+      this.load();
+    } catch (e) {
+      this.error = e.message;
+    }
   }
 
   empty() {
@@ -99,36 +110,34 @@ export class Store {
 
   load() {
     this.error = null;
-    if (!sqliteHint()) {
-      try {
-        this.db = openDb(this.dbFile);
-        const d = readAll(this.db);
-        if (isEmpty(d)) {
-          const seeded = this.readSeed();
-          this.data = seeded ? this.normalize(seeded.value) : this.empty();
-          if (!this.data.workspace) this.data.workspace = this.baseDir;
-          if (seeded) this.legacyFile = seeded.from;
-          this.save();
-        } else {
-          this.data = this.normalize(d);
-        }
-      } catch (e) {
-        this.error = e.message;
-        this.db = null;
-      }
-    } else {
+    if (sqliteHint()) {
       this.error = sqliteHint();
+      return this;
+    }
+    try {
+      this.db = openDb(this.dbFile);
+      const d = readAll(this.db);
+      if (isEmpty(d)) {
+        const seeded = this.readSeed();
+        this.data = seeded ? this.normalize(seeded.value) : this.empty();
+        if (!this.data.workspace) this.data.workspace = this.baseDir;
+        if (seeded) this.seededFrom = seeded.from;
+        this.save();
+      } else {
+        this.data = this.normalize(d);
+      }
+    } catch (e) {
+      this.error = e.message;
+      this.db = null;
     }
     return this;
   }
 
-  /** 读一次旧配置文件（json 或 yaml），只在库为空时用 */
+  /** 读一次 v2 JSON 种子，只在库为空时用 */
   readSeed() {
     if (!this.seedFile || !fs.existsSync(this.seedFile)) return null;
     try {
-      const raw = fs.readFileSync(this.seedFile, 'utf8');
-      const value = this.seedFile.endsWith('.json') ? JSON.parse(raw) : this.migrateLegacy(parseConfigText(raw));
-      return { value, from: this.seedFile };
+      return { value: JSON.parse(fs.readFileSync(this.seedFile, 'utf8')), from: this.seedFile };
     } catch (e) {
       this.error = `种子文件解析失败（${this.seedFile}）：${e.message}`;
       return null;
@@ -149,8 +158,12 @@ export class Store {
   }
 
   saveRawJson(text) {
-    parseConfigText(text); // 只做语法校验，JSON 也走这里
-    const parsed = JSON.parse(text);
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (e) {
+      throw new Error(`JSON 解析失败: ${e.message}`);
+    }
     this.data = this.normalize(parsed);
     this.save();
     return this.dbFile;
@@ -233,81 +246,6 @@ export class Store {
     return out;
   }
 
-  /** 旧 dpdeck.yaml → v2 */
-  migrateLegacy(legacy) {
-    const workspace = legacy.workspace || this.baseDir;
-    const wsAbs = expandHome(workspace, this.baseDir);
-    const gDefaults = legacy.defaults || {};
-    const release = gDefaults.deploy || {};
-    const servers = [];
-    for (const [name, s] of Object.entries(legacy.servers || {})) {
-      servers.push({
-        id: `srv_${slug(name) || shortId(4)}`,
-        name,
-        label: s.label || name,
-        transport: s.transport || 'ssh',
-        host: s.host || '',
-        port: s.port || 22,
-        user: s.user || 'deploy',
-        keyPath: s.key || '',
-        baseDir: s.baseDir || '/data/apps',
-        sshOptions: s.sshOptions || [],
-      });
-    }
-    const serverByName = new Map(servers.map((s) => [s.name, s]));
-
-    const envs = legacy.envs || {};
-    const modules = [];
-    const targets = [];
-
-    for (const [svcName, svc] of Object.entries(legacy.services || {})) {
-      const svcBase = { ...svc };
-      delete svcBase.envs;
-      const modId = `mod_${slug(svcName) || shortId(4)}`;
-      modules.push({
-        id: modId,
-        name: svcName,
-        label: svc.label || svcName,
-        path: path.resolve(wsAbs, svc.module || svcName),
-        repoRoot: '',
-        build: {
-          tool: svcBase.build?.tool || gDefaults.build?.tool || 'maven',
-          args: svcBase.build?.args || gDefaults.build?.args || ['-DskipTests'],
-          command: svcBase.build?.command || '',
-        },
-        artifact: svcBase.artifact || release.artifact || GLOBAL_DEFAULTS.artifact,
-        extra: svcBase.extra || release.extra || [],
-        log: deepMerge(GLOBAL_DEFAULTS.log, deepMerge(gDefaults.log || {}, svcBase.log || {})),
-      });
-
-      for (const [envName, env] of Object.entries(envs)) {
-        const over = (svc.envs && svc.envs[envName]) || {};
-        const serverName = over.server || env.server || (env.servers && env.servers[0]);
-        const srv = serverName ? serverByName.get(serverName) : null;
-        if (!srv) continue;
-        targets.push({
-          id: `tgt_${slug(`${svcName}-${envName}`) || shortId(4)}`,
-          serverId: srv.id,
-          moduleId: modId,
-          env: envName,
-          branch: over.branch || env.branch || 'auto',
-          remoteDir:
-            over.remoteDir ||
-            `${srv.baseDir}/${envName}/${slug(svcName) || svcName}`,
-          script: over.script || release.script || './start.sh',
-          port: over.port == null ? null : Number(over.port),
-          artifact: over.artifact || '',
-          keepReleases: over.keepReleases == null ? null : Number(over.keepReleases),
-          layout: '',
-          variables: deepMerge(env.variables || {}, over.variables || {}),
-          extra: [],
-          log: over.log || {},
-        });
-      }
-    }
-
-    return { version: 2, workspace: wsAbs, servers, modules, targets, defaults: GLOBAL_DEFAULTS };
-  }
 
   /* ==================== 服务器 ==================== */
 
@@ -643,9 +581,6 @@ export class Store {
       artifactPattern: artifact,
       buildCommandRaw: buildCmd,
       buildCommand: buildCmdDisplay,
-      buildTool: mod.build?.tool || 'maven',
-      buildCwdRel: null,
-      buildCwd: repoRoot || moduleAbs,
       script: t.script || GLOBAL_DEFAULTS.script,
       scriptArgs: t.scriptArgs || '',
       workDir,
@@ -668,7 +603,6 @@ export class Store {
         tailLines: Number(log.tailLines || 300),
       },
       extra: [...(mod.extra || []), ...(t.extra || [])],
-      raw: { extra: [...(mod.extra || []), ...(t.extra || [])] },
       warnings,
     };
   }
@@ -735,7 +669,7 @@ export class Store {
       file: this.dbFile,
       dbFile: this.dbFile,
       seedFile: this.seedFile,
-      legacyFile: this.legacyFile,
+      seededFrom: this.seededFrom,
       workspace: this.data.workspace,
       defaults: this.data.defaults,
       servers,

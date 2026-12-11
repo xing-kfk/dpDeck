@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { exec, fmtMs, stripAnsi } from './util.js';
 import { Transport } from './transport.js';
-import { ensureSource, gitInfo, removeWorktree } from './git.js';
+import { ensureSource, removeWorktree } from './git.js';
 import { findArtifact, template } from './config.js';
 
 /** 单引号包裹，安全传给远端 shell */
@@ -292,7 +292,7 @@ export class DeployEngine {
         const exists = await transport.exists(remoteFile);
         if (exists) {
           const backup = path.posix.join(remoteDir, '.backup', `${artifactName}.${stamp}`);
-          await transport.run(`mkdir -p ${sh(backup.replace(/\/[^/]+$/, ''))} && cp -f ${sh(remoteFile)} ${sh(backup)} 2>/dev/null || true`, { signal });
+          await transport.run(`mkdir -p ${shq(backup.replace(/\/[^/]+$/, ''))} && cp -f ${shq(remoteFile)} ${shq(backup)} 2>/dev/null || true`, { signal });
           log('upload', 'info', `已备份旧包 → ${backup}`);
         }
       }
@@ -326,7 +326,7 @@ export class DeployEngine {
         const target = path.posix.join(remoteDir, path.basename(rel));
         await transport.upload(localExtra, target, { signal });
         if (path.basename(rel) === path.basename(profile.script)) {
-          await transport.run(`chmod +x ${sh(target)} 2>/dev/null || true`, { signal });
+          await transport.run(`chmod +x ${shq(target)} 2>/dev/null || true`, { signal });
         }
         log('upload', 'info', `附带文件 → ${target}`);
       }
@@ -545,7 +545,7 @@ export class DeployEngine {
     }
     if (status === 'dead') {
       // 进程已退出，抓一次完整日志尾部帮助排查
-      const r = await transport.run(`tail -n 60 ${sh(logPath)} 2>/dev/null || true`);
+      const r = await transport.run(`tail -n 60 ${shq(logPath)} 2>/dev/null || true`);
       const text = stripAnsi(r.stdout);
       if (text) store.log(run, 'watch', 'error', text);
       return { status: 'failed', failure: `进程 pid=${pid} 已退出`, lastLine };
@@ -554,9 +554,3 @@ export class DeployEngine {
     return { status, failure: failureText, matched: matchedText, lastLine };
   }
 }
-
-function sh(s) {
-  return `'${String(s).replace(/'/g, `'\\''`)}'`;
-}
-
-export { gitInfo };

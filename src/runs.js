@@ -157,6 +157,8 @@ export class RunStore {
       const rec = {
         id: run.id,
         groupId: run.groupId,
+        // 部署关系 id：部署页的「上次结果」靠它把历史记录对回某一行
+        targetId: run.result?.targetId || null,
         service: run.service,
         env: run.env,
         branch: run.branch,

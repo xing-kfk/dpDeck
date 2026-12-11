@@ -182,21 +182,3 @@ export async function removeWorktree(repoRoot, dir, { onLine, silent } = {}) {
   if (!silent) onLine?.('info', `已删除 worktree: ${dir}`);
   return true;
 }
-
-/** 清理所有托管的 worktree（手动/定时兜底用） */
-export async function cleanWorktrees(workspace, { keep } = {}) {
-  const info = await gitInfo(workspace);
-  if (!info.isRepo) return { removed: [] };
-  const r = await git(info.root, ['worktree', 'list', '--porcelain']);
-  const entries = stripAnsi(r.stdout)
-    .split('\n\n')
-    .map((blk) => blk.split('\n').find((l) => l.startsWith('worktree ')))
-    .filter(Boolean)
-    .map((l) => l.replace('worktree ', '').trim())
-    .filter((p) => isManaged(p))
-    .filter((p) => !keep || !p.endsWith(keep));
-  for (const p of entries) {
-    await removeWorktree(info.root, p, { silent: true });
-  }
-  return { removed: entries };
-}

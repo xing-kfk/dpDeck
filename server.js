@@ -97,7 +97,11 @@ async function main() {
   if (args.help) {
     console.log(`dpDeck ${VERSION}
 
-用法: node server.js [--port 7788] [--host 127.0.0.1] [--config dpdeck.yaml] [--workspace /path/to/repo]
+用法: node server.js [--port 7788] [--host 127.0.0.1] [--config dpdeck.db|dpdeck.json] [--workspace /path/to/repo]
+
+  --config  .db   直接当数据库用
+             .json 当种子（只在库为空时导入一次），数据库落在同目录同名 .db
+             不给   <项目>/.dpdeck/dpdeck.db
 
 环境变量: DPDECK_CONFIG 配置文件路径 / DPDECK_PORT 端口`);
     process.exit(0);
@@ -115,6 +119,10 @@ async function main() {
   const cwd = process.cwd();
   const configFile = args.config || process.env.DPDECK_CONFIG || undefined;
   const config = new Store({ file: configFile, baseDir: cwd });
+  if (!config.db) {
+    console.error(`\n  ✖ 配置不可用：${config.error}\n`);
+    process.exit(1);
+  }
   if (args.workspace) config.data.workspace = args.workspace;
 
   const stateDir = path.join(os.homedir(), '.dpdeck', 'state', path.basename(config.data.workspace || cwd) || 'default');
@@ -147,7 +155,7 @@ async function main() {
   dpDeck ${VERSION}  ·  ${url}
   ────────────────────────────────────────────
   数据目录   ${path.dirname(config.dbFile)}   ← 本地运行时数据，已 gitignore
-  数据库     ${path.basename(config.dbFile)}${config.legacyFile ? `  （已从 ${path.basename(config.legacyFile)} 导入种子）` : ''}
+  数据库     ${path.basename(config.dbFile)}${config.seededFrom ? `  （已从 ${path.basename(config.seededFrom)} 导入种子）` : ''}
   代码根目录 ${config.data.workspace}${fs.existsSync(config.data.workspace) ? '' : '  ⚠ 目录不存在'}
   配置       ${config.data.servers.length} 台服务器 · ${config.data.modules.length} 个模块 · ${config.data.targets.length} 条部署关系
   状态目录   ${stateDir}

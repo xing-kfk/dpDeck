@@ -50,14 +50,6 @@ export const fmtTime = (iso) => {
   const p = (n) => String(n).padStart(2, '0');
   return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 };
-export const ago = (iso) => {
-  if (!iso) return '—';
-  const s = Math.round((Date.now() - new Date(iso)) / 1000);
-  if (s < 60) return `${s} 秒前`;
-  if (s < 3600) return `${Math.round(s / 60)} 分钟前`;
-  if (s < 86400) return `${Math.round(s / 3600)} 小时前`;
-  return `${Math.round(s / 86400)} 天前`;
-};
 export const stamp = (v) => {
   if (!v) return '';
   if (typeof v === 'string' && v.includes('T')) {
@@ -135,16 +127,7 @@ export function setCollapsedBulk(keys, wantCollapsed) {
   saveCollapsed();
 }
 
-/** 分组头部：点一下折叠/展开 */
-export const groupHeadHtml = (key) =>
-  `<span class="caret" data-group-toggle="${esc(key)}" title="折叠 / 展开">▾</span>`;
-
 /* ==================== 抽屉表单 ==================== */
-let activeClose = null;
-
-export function closeDrawer(result = null) {
-  if (activeClose) activeClose(result);
-}
 
 /**
  * 打开抽屉表单
@@ -167,10 +150,8 @@ export function openDrawer({ title, sub, fields, values = {}, submitText = '保�
       drawer.onclick = null;
       document.removeEventListener('keydown', onKey);
       mask.onclick = null;
-      activeClose = null;
       resolve(result);
     };
-    activeClose = finish;
 
     const onKey = (e) => {
       if (e.key === 'Escape') finish(null);
@@ -508,11 +489,11 @@ function collect(fields, grid, base) {
   return out;
 }
 
-export function kvToText(obj) {
+function kvToText(obj) {
   if (!obj || typeof obj !== 'object') return '';
   return Object.entries(obj).map(([k, v]) => `${k}=${v}`).join('\n');
 }
-export function textToKv(text) {
+function textToKv(text) {
   const out = {};
   for (const line of String(text || '').split('\n')) {
     const t = line.trim();
@@ -823,7 +804,7 @@ async function fillFromInspect(holder, dir, showErr) {
 }
 
 /** 服务器侧目录浏览弹窗（浏览器拿不到本地绝对路径，所以自己列目录） */
-export function openDirPicker({ start = '', onPick, onClose } = {}) {
+function openDirPicker({ start = '', onPick, onClose } = {}) {
   const mask = document.createElement('div');
   mask.className = 'picker-mask';
   let cur = start || '';
