@@ -281,7 +281,8 @@ function renderFields(fields, vals, reflow, showErr) {
     } else if (f.type === 'path' || f.picker) {
       input = `<div class="path-row">
         <input type="text" data-key="${f.key}" value="${esc(v)}" placeholder="${esc(f.placeholder || '/path/to/code')}" />
-        <button type="button" class="mini" data-act="pickdir">选择…</button>
+        <button type="button" class="mini" data-act="pickdir" title="调起系统自带的文件夹选择框">选择…</button>
+        <button type="button" class="mini" data-act="browsedir" title="在页面里逐级浏览，带 git / maven 标记">浏览…</button>
         <button type="button" class="mini" data-act="readpath">读取</button>
       </div>
       <div class="inspect-box" data-inspect="${f.key}" hidden></div>`;
@@ -324,16 +325,43 @@ function renderFields(fields, vals, reflow, showErr) {
     if (act === 'loadbranches') {
       await loadBranchOptions(holder, { notify: true });
     }
-    if (act === 'pickdir') {
+    if (act === 'pickdir' || act === 'browsedir') {
       const input = $('[data-key="path"]', holder);
       const start = input?.value || window.__dpdeck?.config?.workspace || '';
-      openDirPicker({
-        start,
-        onPick: async (dir) => {
-          if (input) input.value = dir;
-          await fillFromInspect(holder, dir, showErr);
-        },
-      });
+      const onPick = async (dir) => {
+        if (!dir) return;
+        if (input) input.value = dir;
+        await fillFromInspect(holder, dir, showErr);
+      };
+      // 「浏览…」= 页面内逐级浏览（带 git / maven 标记）
+      if (act === 'browsedir') {
+        openDirPicker({ start, onPick });
+        return;
+      }
+      // 「选择…」= 系统原生文件夹选择框；不可用时自动退回网页浏览
+      const btn = e.target.closest('[data-act]');
+      const old = btn?.textContent;
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '等待选择…';
+      }
+      toast('已打开系统文件夹选择框，请在弹窗里选目录');
+      let r;
+      try {
+        r = await api('/api/pick-dir', { method: 'POST', body: { start } });
+      } catch (err) {
+        r = { ok: false, supported: false, reason: err.message };
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = old;
+        }
+      }
+      if (r.ok && r.path) return onPick(r.path);
+      if (r.canceled) return;
+      if (r.busy) return toast(r.error || '已经有一个选择框开着', 'err');
+      toast(`系统选择框用不了（${r.reason || r.error || '未知原因'}），改用网页浏览`, 'warn');
+      openDirPicker({ start, onPick });
       return;
     }
     if (act === 'readpath') {
@@ -471,7 +499,7 @@ export const MODULE_FIELDS = [
     full: true,
     picker: true,
     placeholder: '/Users/you/code/backend/user/user-service',
-    help: '点「选择…」挑目录，或直接填绝对路径/相对代码根目录的路径（支持 ~），再点「读取」自动带出模块名、git 分支、构建方式',
+    help: '点「选择…」调起系统文件夹选择框；「浏览…」在页面里逐级看（带 git / maven 标记）。也可以直接填绝对路径或相对代码根目录的路径（支持 ~），再点「读取」自动带出模块名、git 分支、构建方式',
   },
   { key: 'repoRoot', label: 'git 仓库根', type: 'text', full: true, placeholder: '留空自动探测（向上找 .git）' },
   { type: 'section', label: '构建' },

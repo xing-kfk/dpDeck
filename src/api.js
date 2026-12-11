@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspectPath, scanModules } from './config.js';
 import { fsShortcuts, inspectProject, listDir } from './inspect.js';
+import { nativePickerBackend, pickDirectory } from './picker.js';
 import { gitInfo } from './git.js';
 import { Transport } from './transport.js';
 import { TERMINAL } from './runs.js';
@@ -89,6 +90,7 @@ export function createApi({ config, store, engine }) {
           workspace: config.data.workspace,
           configError: config.error,
           active: engine.active.size,
+          nativePicker: nativePickerBackend()?.tool || null,
         }), true;
       }
 
@@ -169,6 +171,35 @@ export function createApi({ config, store, engine }) {
         const p = absPath(new URL(req.url, 'http://x').searchParams.get('path') || config.data.workspace || '.', base);
         const r = listDir(p);
         return json(res, 200, { ...r, shortcuts: fsShortcuts(config.data.workspace) }), true;
+      }
+      /* 系统原生「选择文件夹」：只给本机、同源的页面用 */
+      if (root === 'pick-dir' && !id && m === 'POST') {
+        const remote = req.socket?.remoteAddress || '';
+        const isLocal = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+        if (!isLocal) {
+          return json(res, 200, {
+            ok: false,
+            supported: false,
+            reason: '不是从本机访问，系统选择框会开在服务器上，没法用',
+          }), true;
+        }
+        const origin = req.headers.origin;
+        if (origin) {
+          let originHost = '';
+          try {
+            originHost = new URL(origin).host;
+          } catch {
+            /* 非法 Origin，当作跨站 */
+          }
+          if (originHost !== req.headers.host) {
+            return json(res, 200, { ok: false, supported: false, reason: '跨站请求已拒绝' }), true;
+          }
+        }
+        const body = await readJson(req);
+        const start = body.start ? absPath(body.start, base) : config.data.workspace || '';
+        const timeoutSec = Math.min(900, Math.max(5, Number(body.timeoutSec) || 300));
+        const r = await pickDirectory({ start, title: body.title || '选择代码目录', timeoutSec });
+        return json(res, 200, r), true;
       }
       if (root === 'inspect' && !id && m === 'POST') {
         const body = await readJson(req);

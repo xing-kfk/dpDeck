@@ -13,7 +13,7 @@
 
 ### 新增
 
-（暂无）
+- 模块路径的「选择…」改为调起**系统原生文件夹选择框**（macOS `osascript` / Windows `FolderBrowserDialog` / Linux `zenity`·`kdialog`），选完自动读取工程信息；不可用（非本机访问、无图形会话、没装对话框工具）时自动退回网页版目录浏览，原「浏览…」按钮保留
 
 ### 修改
 

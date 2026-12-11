@@ -214,6 +214,7 @@ body {
   letter-spacing: 0.4px;
 }
 .mini:hover { color: var(--text); border-color: #36445a; }
+.mini:disabled { opacity: 0.55; cursor: progress; }
 
 .svc-list { list-style: none; margin: 0; padding: 0 8px 8px; overflow-y: auto; flex: 1; }
 
@@ -721,6 +722,7 @@ body {
 }
 .toast.ok { border-color: rgba(53, 224, 161, 0.4); }
 .toast.err { border-color: rgba(255, 107, 107, 0.45); }
+.toast.warn { border-color: rgba(255, 195, 87, 0.45); }
 @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
 /* 窄屏 */
