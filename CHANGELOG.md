@@ -1,0 +1,160 @@
+# Changelog
+
+格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循语义化版本。
+
+> 版本策略：**1.0 为正式版**。0.x 期间不按单次改动升号 —— 日常改动都记在 `Unreleased` 下，
+> 到里程碑（或明确说要发版）时再统一挪到对应版本。
+
+## Unreleased
+
+### 计划中
+
+- 接入真实环境：真实多模块仓库 + 多台真实服务器跑通，修掉实测暴露的问题
+
+### 新增
+
+（暂无）
+
+### 修改
+
+（暂无）
+
+### 修复
+
+（暂无）
+
+---
+
+## 0.6.0 · 2026-12-11
+
+按真实运维方式重构部署动作（jar 传到 `/opt/app/bin/jar`，再 `cd ../ && ./xxx.sh restart log`）。
+
+### 新增
+
+- 部署关系支持 **命令执行目录** `workDir`：最终命令 = `cd <workDir> && <script> <scriptArgs>`；
+  留空=jar 目录，`../` 表示上一级，也支持绝对路径
+- 日志来源可选：`file`（跟踪应用日志文件）/ `output`（跟踪启动命令自身输出，写入 `<jar 目录>/logs/boot.out`）
+- 部署关系表单底部**实时预览最终命令**
+- 数据库 `targets` 新增 `work_dir` 列（启动时自动 `ALTER`，老库无需手工迁移）
+
+### 修改
+
+- 分支字段从文本框 + datalist 改为**真实下拉**：按模块所在仓库拉取分支，换模块自动刷新，已选值保留
+- 「远端目录」更名为 **jar 上传目录**；部署关系表格改为显示「jar 目录 / 执行命令」
+- MCP `dpdeck_upsert_target` 增加 `workDir`、`scriptArgs`，`log.source` 说明可选值
+
+### 修复
+
+- `/api/targets/:id/preview` 未返回 `workDir` / `startCommand`
+
+## 0.5.0 · 2026-12-11
+
+模块接入从"手填"变成"选目录自动读"。
+
+### 新增
+
+- 模块表单路径支持**浏览选择**（服务器侧目录树，可粘贴路径、跳代码根目录/家目录）
+- 选中后「读取」一次性带出：git 仓库根 / 当前分支 / 最近提交 / 是否有未提交改动、
+  Maven 坐标与打包方式 / 是否 spring-boot、Gradle include、随包文件，并自动填充表单（只填空字段）
+- 聚合工程列出子模块，点一下切到该子模块
+- 接口：`GET /api/fs?path=`、`POST /api/inspect`
+
+### 修改
+
+- 「扫描代码目录」更名「扫描仓库批量导入」，与单选目录区分
+- 模块页说明补上自动读取的使用方式
+
+### 修复
+
+- `readPom` 误读 `<parent>` 里的 `artifactId`，导致所有子模块都识别成父工程名
+- 聚合 pom 未声明 `<modules>` 时判定"没有子模块"（改为回落扫一层子目录）
+
+## 0.4.3 · 2026-12-11
+
+### 修改
+
+- 顶部导航隐藏「高级」入口（页面保留，`#advanced` 仍可访问）
+
+## 0.4.2 · 2026-12-11
+
+### 新增
+
+- 本地数据目录 `<项目>/.dpdeck/`：启动自动创建，放数据库与运行时文件，已 gitignore
+
+### 修改
+
+- 默认数据库路径从 `<项目>/dpdeck.db` 改为 `<项目>/.dpdeck/dpdeck.db`
+- 演示环境回到项目内 `demo/`（gitignore），代码位置仍由数据库 `modules.path` 决定
+- 启动横幅改为显示「数据目录 + 数据库文件」
+
+### 修复
+
+- **重复部署误判成功**：启动脚本不截断日志时，`tail` 会读到上一次的 `Started ...`
+  → 启动前把旧日志归档成 `app.log.<本地时间>`，只从新日志判定
+
+## 0.4.1 · 2026-12-11
+
+### 修改
+
+- 演示环境生成到仓库外 `~/.dpdeck/demo/`（避免 IDEA 把 `demo/workspace` 识别成嵌套 git 仓库）
+
+> 0.4.2 起改回项目内 `demo/`，并把运行数据放进 `.dpdeck/`。
+
+## 0.4.0 · 2026-12-11
+
+### 新增
+
+- `scripts/smoke.mjs` + `npm run smoke`：11 项秒级接口冒烟
+
+### 修改
+
+- 版本号单一来源：`src/api.js`、`mcp/dpdeck-mcp.js` 均从 `package.json` 读取
+- 清理无用导出（`dbStats`、`TOOL_NAMES`）
+
+## 0.3.0 · 2026-12-11
+
+### 新增
+
+- 配置改存 **SQLite**（`node:sqlite`，WAL + 外键级联）：`servers` / `modules` / `targets` / `meta`
+- 服务器支持直接填账号密码登录，密码 AES-256-GCM 加密后入库，接口只回 `hasPassword`
+- 高级页支持「导出 JSON」，需要进 git 时导出 `dpdeck.json`
+
+### 修改
+
+- 旧 `dpdeck.json` / `dpdeck.yaml` 只在库为空时作为种子导入一次
+
+## 0.2.0 · 2026-12-11
+
+配置模型从「YAML 里的 service × env 矩阵」改为三张表，全部页面可配。
+
+### 新增
+
+- **服务器**页：host/端口/账号/认证/部署根目录/跳板机，支持探活
+- **模块**页：本地代码路径、构建方式、产物 glob、随包文件，支持扫描仓库批量导入
+- **部署关系**页：服务器 × 模块 + 分支 + 目录 + 启动脚本 + 端口 + 日志判定 + 环境变量
+- 服务器/模块/部署关系的 CRUD 接口、`/api/targets/bulk`、`/api/targets/:id/preview`、`/api/modules/:id/branches`
+- MCP 扩到 11 个工具（新增 `upsert_server` / `upsert_module` / `upsert_target`）
+
+### 修改
+
+- 部署改为按 `targetId` 驱动；`POST /api/deploy` 改为**非阻塞**（立即返回 runIds，进度走 SSE）
+- 模块可指向独立 git 仓库（向上找 `.git`），worktree 在各自仓库里创建
+- 静态资源改 `Cache-Control: no-store`，避免浏览器用旧前端
+
+### 修复
+
+- local transport 目录不存在导致探活 `ENOENT`
+- 服务器/模块校验晚于落库，非法数据被写进配置
+
+## 0.1.0 · 2026-12-10
+
+首个可运行版本。
+
+### 新增
+
+- Web 部署控制台：环境/模块多选、批量并发部署、SSE 实时日志、历史记录、刷新恢复现场
+- 七阶段流水线：解析配置 → 检出分支（`git worktree`，不动工作区）→ 打包 → 校验产物 →
+  上传（字节校验 + 旧包备份 + 原子替换）→ 启动 → 日志看护
+- 日志看护：`tail -F` + `success` / `failure` 正则，命中成功后观察 `graceSec` 再**主动关闭日志流**
+- 零依赖 stdio MCP server：`list_profiles` / `deploy` / `wait_run` / `run_logs` / `cancel_run` 等
+- 零 npm 依赖：原生 Node http + vanilla ESM 前端，无构建步骤

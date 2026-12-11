@@ -275,4 +275,6 @@ scripts/gen-demo.mjs   生成演示环境到 demo/（git 忽略，可 DPDECK_DEM
 scripts/smoke.mjs      秒级接口冒烟
 test/                  e2e + MCP 自测
 examples/              真实场景配置示例（dpdeck.example.json）
+README.md              使用说明（本文件）
+CHANGELOG.md           版本记录（1.0 正式版前的改动都在 Unreleased 下）
 ```
