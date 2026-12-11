@@ -34,9 +34,9 @@ dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用
 node server.js --port 7788
 #   →  http://127.0.0.1:7788
 
-# 2. 想先空手摸一遍：生成离线演示环境（产物在 ~/.dpdeck/demo/，不污染项目目录）
+# 2. 想先空手摸一遍：生成离线演示环境到 demo/（git 忽略）
 node scripts/gen-demo.mjs
-node server.js --config "$HOME/.dpdeck/demo/dpdeck.demo.json" --port 7789
+node server.js --config demo/dpdeck.demo.json --port 7789
 
 # 3. 检查
 node scripts/smoke.mjs   # 秒级冒烟：健康检查 + 三张表读写 + 部署关系解析（改完随手跑）
@@ -70,22 +70,36 @@ node test/mcp-test.mjs   # 全量：MCP 握手 / 工具 / 部署 / 日志 / 用 
 
 ## 数据存在哪
 
-**SQLite 单文件**：`dpdeck.db`（默认在启动目录，或用 `--config /path/dpdeck.db` 指定）。
+启动后会在**项目里自动建一个 `.dpdeck/` 目录**（已 gitignore），数据库和运行时文件都放这儿：
 
 ```
-dpdeck.db
-├─ servers   服务器        id/name/host/port/user/key_path/base_dir/ssh_options…
-├─ modules   模块          id/name/path/repo_root/build/artifact/extra/log…
-├─ targets   部署关系       server_id/module_id/env/branch/remote_dir/script/port/variables/log…
-└─ meta      workspace / defaults / version
+<项目>/.dpdeck/
+├─ dpdeck.db          三张表（服务器 / 模块 / 部署关系）
+├─ dpdeck.json        可选：种子配置，库为空时导入一次
+└─ dpdeck.db-wal/-shm  SQLite WAL 文件
+```
+
+也可以显式指定：`--config /path/x.db`（数据库）、`--config /path/x.json`（当种子，库落在同目录 `x.db`）。
+`demo/` 是另一回事：那是 `npm run gen-demo` 生成的演示数据（含假代码仓库），同样 git 忽略。
+
+表结构（`sqlite3 .dpdeck/dpdeck.db '.tables'`）：
+
+```
+servers   服务器        id/name/host/port/user/key_path/base_dir/ssh_options…
+modules   模块          id/name/path/repo_root/build/artifact/extra/log…
+targets   部署关系       server_id/module_id/env/branch/remote_dir/script/port/variables/log…
+meta      workspace / defaults / version
 ```
 
 - 每次在页面上的增删改 = 一个事务（`BEGIN IMMEDIATE … COMMIT`），WAL 模式，`foreign_keys=ON`，删服务器/模块会**级联**删掉它的部署关系
 - 没必要再读 JSON：`dpdeck.json` / `dpdeck.yaml` 只在库为空时**作为种子导入一次**
 - 想给团队共享 / 进 git：**高级页 → 导出 JSON**，生成 `dpdeck.json` 提交即可（`*.db` 已在 `.gitignore` 里）
-- 想直接看表：`sqlite3 dpdeck.db 'select * from targets'`
+- 想直接看表：`sqlite3 .dpdeck/dpdeck.db 'select * from targets'`
 
 历史记录仍然独立存放：`~/.dpdeck/state/<工作区>/history.jsonl`（部署日志不塞进配置库）。
+
+> **代码放哪由数据库决定**：`modules.path` 存的是任意绝对路径（或相对 `workspace` 的相对路径），
+> 真实代码可以在任何位置、甚至各自独立 git 仓库；dpDeck 只按这个路径去构建，不要求代码在项目或 demo 里。
 
 <details>
 <summary>配置结构（导出 JSON / 种子文件的形态）</summary>
@@ -153,7 +167,9 @@ dpdeck.db
 4. **校验产物**：按 glob 找最新 jar（排除 `*.sources.jar`）。
 5. **上传**：走系统 `ssh`（天然支持 `~/.ssh/config`、跳板机、密钥），流式上传 + 字节数校验，覆盖前先备份到 `.backup/`。
 6. **启动**：远端 `nohup setsid bash -lc ./start.sh`，注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR` + 你配置的变量；启动脚本写了 `logs/app.pid` 会读回来当 pid。
-7. **日志看护**：`tail -F` 跟踪日志 → 命中 `failure` 立即失败 / 命中 `success` 后观察 `graceSec` → **关闭日志流**并写结论；进程在命中前退出会被 5s 存活探测抓出来，并回捞 60 行日志。
+7. **日志看护**：启动前先把旧日志归档成 `app.log.<时间戳>`（否则 tail 会读到上次的 `Started ...` 误判成功），
+   然后 `tail -F` 跟踪新日志 → 命中 `failure` 立即失败 / 命中 `success` 后观察 `graceSec` → **关闭日志流**并写结论；
+   进程在命中前退出会被 5s 存活探测抓出来，并回捞 60 行日志。
 
 失败时 `run.error` 里是「为什么失败」的一句话结论，AI 拿到的就是这个。
 
@@ -241,7 +257,7 @@ src/api.js             REST + SSE
 public/js/             core（表单引擎）/ state / deploy / pages / app
 mcp/dpdeck-mcp.js      MCP stdio server
 mcp/tools.js           工具定义（Web 与 MCP 共用）
-scripts/gen-demo.mjs   生成演示环境到 ~/.dpdeck/demo/（仓库外，可 DPDECK_DEMO_DIR 改位置）
+scripts/gen-demo.mjs   生成演示环境到 demo/（git 忽略，可 DPDECK_DEMO_DIR 改位置）
 scripts/smoke.mjs      秒级接口冒烟
 test/                  e2e + MCP 自测
 examples/              真实场景配置示例（dpdeck.example.json）

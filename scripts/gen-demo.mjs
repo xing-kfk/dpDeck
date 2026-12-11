@@ -1,6 +1,6 @@
 /**
- * 生成演示环境（v2 数据模型）。产物写在 ~/.dpdeck/demo/，**不在项目仓库里**，
- * 所以项目目录不会出现嵌套 git 仓库（IDEA 不会多出 develop / release\1.2 分支）。
+ * 生成演示环境（v2 数据模型）。产物写在 <项目根>/demo/，该目录不进 git。
+ * 真实代码在哪跟这里无关 —— 模块路径由数据库（页面「模块」）配置。
  *
  *   node scripts/gen-demo.mjs        # 可用 DPDECK_DEMO_DIR=/path 换位置
  * 产物：
@@ -11,16 +11,16 @@
  * 用它可以在没有任何服务器的情况下完整跑通「打包 → 上传 → 启动 → 看日志 → 关流」。
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// 演示环境放在仓库外：项目里不会有嵌套 git 仓库，也不受 .gitignore 影响
+const ROOT = path.resolve(__dirname, '..');
+// 演示产物在项目内的 demo/（已被 .gitignore 忽略）；可用 DPDECK_DEMO_DIR 换位置
 const DEMO = process.env.DPDECK_DEMO_DIR
   ? path.resolve(process.env.DPDECK_DEMO_DIR)
-  : path.join(os.homedir(), '.dpdeck', 'demo');
+  : path.join(ROOT, 'demo');
 const WS = path.join(DEMO, 'workspace');
 const HOSTS = path.join(DEMO, 'hosts');
 
@@ -262,7 +262,7 @@ export function setupDemo({ quiet = false } = {}) {
     console.log(`  部署关系   ${targets.length} 条（test × 3 + staging × 1）`);
     console.log(`  分支       ${info.branches.join(', ')}（当前 ${info.branch}）`);
     console.log(`\n启动: node server.js --config "${info.config}" --port 7789`);
-    console.log('（演示数据在仓库外，随时可删可重建；项目目录不会被污染）');
+    console.log('（demo/ 不进 git，随时可删可重建；真实代码路径在「模块」页里配）');
   }
   return info;
 }

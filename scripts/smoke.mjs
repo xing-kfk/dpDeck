@@ -43,7 +43,7 @@ async function main() {
   const health = await call('GET', '/api/health').catch((e) => ({ status: 0, body: { error: e.message } }));
   ok('服务可访问 /api/health', health.status === 200, health.body.error);
   if (health.status !== 200) {
-    console.log('\n  服务没起来，先执行：npm run demo        # 或：node server.js --config "$HOME/.dpdeck/demo/dpdeck.demo.json" --port 7789\n');
+    console.log('\n  服务没起来，先执行：npm run demo        # 或：node server.js --config demo/dpdeck.demo.json --port 7789\n');
     process.exit(1);
   }
   ok(`版本号 ${health.body.version}`, /^\d+\.\d+\.\d+/.test(health.body.version || ''));

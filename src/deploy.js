@@ -257,6 +257,13 @@ export class DeployEngine {
         DPDECK_REMOTE_DIR: remoteDir,
         DPDECK_PORT: profile.port || '',
       };
+      // 日志路径先算出来：启动前归档旧日志，否则 tail 会立刻读到上次的 "Started ..." 误判成功
+      const logPath = profile.log.path.startsWith('/')
+        ? profile.log.path
+        : path.posix.join(remoteDir, profile.log.path);
+      const rotated = await transport.rotateLog(logPath);
+      if (rotated) log('start', 'info', `旧日志已归档 → ${path.posix.basename(rotated)}`);
+
       log('start', 'info', `执行 ${command}（工作目录 ${remoteDir}）`);
       const st = await transport.start(remoteDir, command, {
         env: startEnv,
@@ -272,9 +279,6 @@ export class DeployEngine {
 
       // ---------- 7. 日志看护：日志没问题就关闭日志流 ----------
       store.phaseStart(run, 'watch');
-      const logPath = profile.log.path.startsWith('/')
-        ? profile.log.path
-        : path.posix.join(remoteDir, profile.log.path);
       log('watch', 'info', `跟踪日志 ${logPath} · 成功判定 /${profile.log.success}/ · 超时 ${profile.log.timeoutSec}s`);
       run.result.logPath = logPath;
 

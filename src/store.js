@@ -43,10 +43,15 @@ function pick(obj, keys) {
 
 /**
  * 解析存储路径
- *  --config 给 .db/.sqlite → 就是数据库文件
- *  --config 给 .json/.yaml → 当作种子（导入用），数据库放同目录 dpdeck.db
- *  不给 → <baseDir>/dpdeck.db，同目录有 dpdeck.json/yaml 就当种子
+ *  --config 给 .db/.sqlite   → 就是数据库文件
+ *  --config 给 .json/.yaml   → 当作种子（导入用），数据库放同目录 <name>.db
+ *  不给                      → <baseDir>/.dpdeck/dpdeck.db（本地数据目录，git 忽略）
+ *
+ * 数据目录（DATABASE_DIR）用来放数据库和运行时文件，启动时自动创建；
+ * 代码在哪由数据库里的 modules.path 决定，跟这个目录无关。
  */
+export const DATA_DIR = '.dpdeck';
+
 function resolvePaths(file, baseDir) {
   const abs = file ? expandHome(file, baseDir) : null;
   if (abs && /\.(db|sqlite|sqlite3)$/i.test(abs)) return { dbFile: abs, seedFile: null };
@@ -55,8 +60,13 @@ function resolvePaths(file, baseDir) {
     const base = path.basename(abs).replace(/\.(json|ya?ml)$/i, '');
     return { dbFile: path.join(path.dirname(abs), `${base}.db`), seedFile: abs };
   }
-  const seedFile = SEED_FILES.map((f) => path.join(baseDir, f)).find((f) => fs.existsSync(f)) || null;
-  return { dbFile: path.join(baseDir, DB_FILE), seedFile };
+  // 默认：项目内的本地数据目录（已 gitignore），没有就建，避免把 db 丢在仓库根
+  const dataDir = path.join(baseDir, DATA_DIR);
+  const seedFile =
+    SEED_FILES.map((f) => path.join(baseDir, f))
+      .concat(SEED_FILES.map((f) => path.join(dataDir, f)))
+      .find((f) => fs.existsSync(f)) || null;
+  return { dbFile: path.join(dataDir, DB_FILE), seedFile };
 }
 
 export class Store {

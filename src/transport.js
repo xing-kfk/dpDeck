@@ -268,6 +268,26 @@ export class Transport {
     };
   }
 
+  /**
+   * 启动前把旧日志归档（app.log → app.log.2026-12-11T11-12-00），
+   * 避免 tail 立刻匹配到上一次运行残留的 "Started ..." 而误判成功。
+   * @returns {Promise<string|null>} 归档后的文件名
+   */
+  async rotateLog(remoteFile) {
+    const d = new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    // 用本地时间命名，和日志里的时间戳对得上
+    const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}`;
+    const target = `${remoteFile}.${stamp}`;
+    const cmd = `mkdir -p $(dirname ${q(remoteFile)}) && { [ -s ${q(remoteFile)} ] && mv -f ${q(remoteFile)} ${q(target)} && echo ROTATED || echo SKIP; }`;
+    try {
+      const r = await this.run(cmd);
+      return stripAnsi(r.stdout).includes('ROTATED') ? target : null;
+    } catch {
+      return null;
+    }
+  }
+
   async exists(remoteFile) {
     const r = await this.run(`test -e ${q(remoteFile)} && echo yes || echo no`);
     return stripAnsi(r.stdout).includes('yes');

@@ -146,7 +146,8 @@ async function main() {
     console.log(`
   dpDeck ${VERSION}  ·  ${url}
   ────────────────────────────────────────────
-  数据库     ${config.dbFile}${config.legacyFile ? `  （已从 ${path.basename(config.legacyFile)} 导入）` : ''}
+  数据目录   ${path.dirname(config.dbFile)}   ← 本地运行时数据，已 gitignore
+  数据库     ${path.basename(config.dbFile)}${config.legacyFile ? `  （已从 ${path.basename(config.legacyFile)} 导入种子）` : ''}
   代码根目录 ${config.data.workspace}${fs.existsSync(config.data.workspace) ? '' : '  ⚠ 目录不存在'}
   配置       ${config.data.servers.length} 台服务器 · ${config.data.modules.length} 个模块 · ${config.data.targets.length} 条部署关系
   状态目录   ${stateDir}
