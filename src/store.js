@@ -462,7 +462,7 @@ export class Store {
     return { removed: before !== this.data.targets.length };
   }
 
-  bulkTargets({ serverId, moduleIds = [], env = '', branch = '', remoteDirTemplate = '' }) {
+  bulkTargets({ serverId, moduleIds = [], env = '', branch = '', remoteDirTemplate = '', log = {} }) {
     if (!serverId) throw new Error('必须选择服务器');
     const srv = this.data.servers.find((s) => s.id === serverId);
     if (!srv) throw new Error('服务器不存在');
@@ -494,7 +494,8 @@ export class Store {
         layout: '',
         variables: {},
         extra: [],
-        log: {},
+        // 日志判定（成功/失败标志等）跟单个创建一样落库，不留空等全局默认兜底
+        log: log && typeof log === 'object' ? log : {},
         note: '',
       };
       this.data.targets.push(tgt);

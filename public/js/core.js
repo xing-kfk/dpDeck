@@ -570,6 +570,42 @@ export const MODULE_FIELDS = [
   { key: 'note', label: '备注', type: 'text', full: true },
 ];
 
+/** 日志判定字段：单个新增 / 编辑 / 批量添加共用，默认值必须保持一致 */
+export const LOG_FIELDS = [
+  { type: 'section', label: '日志判定' },
+  {
+    key: 'logSource',
+    label: '日志来源',
+    type: 'select',
+    reflow: true,
+    default: 'file',
+    options: [
+      { value: 'file', label: '应用日志文件' },
+      { value: 'output', label: '启动命令的输出' },
+    ],
+    help: '应用自己写日志选「文件」；像 restart log 这种脚本直接吐日志到终端的选「输出」',
+  },
+  { key: 'logPath', label: '日志路径', type: 'text', default: 'logs/app.log', help: '日志来源=文件 时用；相对 jar 目录，或绝对路径' },
+  {
+    key: 'logSuccess',
+    label: '启动成功标志',
+    type: 'text',
+    full: true,
+    default: 'Started .* in [0-9.]+ seconds',
+    help: '正则，命中即视为启动成功',
+  },
+  {
+    key: 'logFailure',
+    label: '启动失败标志',
+    type: 'text',
+    full: true,
+    default: 'APPLICATION FAILED TO START|Address already in use',
+    help: '正则，命中立即判失败，不用等超时',
+  },
+  { key: 'logTimeout', label: '看护超时(秒)', type: 'number', default: 180 },
+  { key: 'logGrace', label: '成功后观察(秒)', type: 'number', default: 10 },
+];
+
 export function TARGET_FIELDS({ servers, modules }) {
   return [
     { type: 'section', label: '部署到哪' },
@@ -615,38 +651,7 @@ export function TARGET_FIELDS({ servers, modules }) {
     { key: 'script', label: '启动脚本', type: 'text', placeholder: './38020_terminalCenter.sh', help: '相对命令执行目录，或绝对路径' },
     { key: 'scriptArgs', label: '脚本参数', type: 'text', placeholder: 'restart log', help: '按空格拼在脚本后面' },
     { key: 'keepReleases', label: '保留备份数', type: 'number', placeholder: '5' },
-    { type: 'section', label: '日志判定' },
-    {
-      key: 'logSource',
-      label: '日志来源',
-      type: 'select',
-      reflow: true,
-      default: 'file',
-      options: [
-        { value: 'file', label: '应用日志文件' },
-        { value: 'output', label: '启动命令的输出' },
-      ],
-      help: '应用自己写日志选「文件」；像 restart log 这种脚本直接吐日志到终端的选「输出」',
-    },
-    { key: 'logPath', label: '日志路径', type: 'text', default: 'logs/app.log', help: '日志来源=文件 时用；相对 jar 目录，或绝对路径' },
-    {
-      key: 'logSuccess',
-      label: '启动成功标志',
-      type: 'text',
-      full: true,
-      default: 'Started .* in [0-9.]+ seconds',
-      help: '正则，命中即视为启动成功',
-    },
-    {
-      key: 'logFailure',
-      label: '启动失败标志',
-      type: 'text',
-      full: true,
-      default: 'APPLICATION FAILED TO START|Address already in use',
-      help: '正则，命中立即判失败，不用等超时',
-    },
-    { key: 'logTimeout', label: '看护超时(秒)', type: 'number', default: 180 },
-    { key: 'logGrace', label: '成功后观察(秒)', type: 'number', default: 10 },
+    ...LOG_FIELDS,
     { type: 'section', label: '环境变量' },
     { key: 'variables', label: '注入变量', type: 'kv', full: true, rows: 3, placeholder: 'SPRING_PROFILES_ACTIVE=test\nJAVA_OPTS=-Xmx1g' },
   ];

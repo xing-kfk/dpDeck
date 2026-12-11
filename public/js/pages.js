@@ -15,6 +15,7 @@ import {
   SERVER_FIELDS,
   MODULE_FIELDS,
   TARGET_FIELDS,
+  LOG_FIELDS,
 } from './core.js';
 import { S, refresh, servers, modules, targets, serverById, moduleById } from './state.js';
 
@@ -617,7 +618,8 @@ const targetValues = (t) => ({
   variables: t.variables || {},
 });
 
-const targetBody = (v) => {
+/** 表单里的 logXxx 字段 → 部署关系的 log 对象（单个新增 / 编辑 / 批量添加共用） */
+const logBody = (v) => {
   const log = {};
   if (v.logSource && v.logSource !== 'file') log.source = v.logSource;
   if (v.logPath) log.path = v.logPath;
@@ -625,6 +627,11 @@ const targetBody = (v) => {
   if (v.logFailure) log.failure = v.logFailure;
   if (v.logTimeout !== '' && v.logTimeout != null) log.timeoutSec = Number(v.logTimeout);
   if (v.logGrace !== '' && v.logGrace != null) log.graceSec = Number(v.logGrace);
+  return log;
+};
+
+const targetBody = (v) => {
+  const log = logBody(v);
   return {
     serverId: v.serverId,
     moduleId: v.moduleId,
@@ -721,12 +728,13 @@ export async function bulkTarget() {
         placeholder: '{baseDir}/{env}/{module}',
         help: '占位符：{baseDir} {env} {module} {branch} {port}；留空用默认。模板会原样保存，部署时才渲染——以后改服务器部署根目录或环境名不用回来逐条改',
       },
+      ...LOG_FIELDS,
     ],
     values: { remoteDirTemplate: '{baseDir}/{env}/{module}' },
     submitText: '批量创建',
     onSubmit: async (vals) => {
       if (!vals.moduleIds?.length) throw new Error('至少选一个模块');
-      const r = await api('/api/targets/bulk', { method: 'POST', body: vals });
+      const r = await api('/api/targets/bulk', { method: 'POST', body: { ...vals, log: logBody(vals) } });
       toast(`已创建 ${r.created.length} 条${r.skipped.length ? `，跳过 ${r.skipped.length} 条（已存在）` : ''}`, 'ok');
       changed();
     },
