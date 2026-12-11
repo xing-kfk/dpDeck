@@ -145,7 +145,7 @@ export function renderModulesPage() {
   const scanBox = $('#scanBox', panel);
   if (!list.length) {
     panel.innerHTML = emptyCta('还没有代码模块', '每个后台模块登记一次本地代码路径，dpDeck 才知道去哪里打包。', [
-      '1. 点「扫描仓库批量导入」，选一个目录，按聚合工程批量导入',
+      '1. 点「扫描仓库批量导入」，选一个目录，按聚合工程批量导入（多产物工程按 jar 拆成多个模块）',
       '2. 或手动新增，填本地路径',
       '3. 产物 glob 一般填 target/*.jar（多模块工程填 <子模块>/target/xxx-*.jar）',
     ]);
@@ -282,92 +282,139 @@ export async function scanCode() {
   let root = '';
   const justImported = new Set(); // 本次会话里刚导入的（服务端标记要等下次扫描才更新）
 
-  const isPending = (p) => !p.imported && !justImported.has(p.path);
-  /** 只有「单产物」工程能一键导入；多产物要选发哪个（方案待定），纯库没有可执行 jar */
-  const importable = (p) => !p.library && p.deployables.length === 1;
-  const pendingImportable = () => projs.filter((p) => isPending(p) && importable(p));
+  /* ---------- 单位是「产物」：一个工程打 N 个 jar 就拆成 N 个模块 ---------- */
+  const keyOf = (p, d) => `${p.path}\n${d.glob}`;
+  const isPending = (p, d) => !d.imported && !justImported.has(keyOf(p, d));
+  const deployableProjs = () => projs.filter((p) => !p.library && p.deployables.length);
+  const pendingUnits = (withMulti) =>
+    deployableProjs().flatMap((p) =>
+      p.deployables.filter((d) => isPending(p, d) && (withMulti || p.deployables.length === 1)).map((d) => ({ p, d }))
+    );
 
-  const imp = async (list, btn) => {
-    if (!list.length) return;
+  /** 模块名：单产物用工程 artifactId；多产物用子模块 artifactId，重名就加工程前缀 */
+  const pickName = (p, d, taken) => {
+    const base = p.deployables.length === 1 ? p.artifactId : d.artifactId;
+    const dirName = p.path.split('/').filter(Boolean).pop() || '';
+    const cands = [base, `${base}-${dirName}`, `${p.artifactId}-${base}`];
+    for (const c of cands) if (!taken.has(c)) return c;
+    let i = 2;
+    while (taken.has(`${base}-${i}`)) i++;
+    return `${base}-${i}`;
+  };
+
+  const imp = async (units, btn) => {
+    if (!units.length) return;
     btn.disabled = true;
     const old = btn.textContent;
     btn.textContent = '导入中…';
+    const taken = new Set(modules().map((m) => m.name));
+    const done = [];
     try {
-      for (const p of list) {
-        const d = p.deployables[0];
+      for (const { p, d } of units) {
+        const name = pickName(p, d, taken);
+        taken.add(name);
+        const multi = p.deployables.length > 1;
+        // 多产物：只打这个子模块（及其依赖），不然同一工程要整包打 N 遍
+        const args = [];
+        if (multi && d.rel && d.rel !== '.') {
+          if (p.tool === 'gradle') args.push('-p', d.rel);
+          else args.push('-pl', d.rel, '-am');
+        }
         await api('/api/modules', {
           method: 'POST',
           body: {
-            name: p.artifactId,
-            label: p.name || p.artifactId,
-            path: p.path, // 模块路径 = 聚合工程根，构建时整工程打包
+            name,
+            label: multi ? d.name || d.artifactId : p.name || p.artifactId,
+            path: p.path, // 模块路径 = 聚合工程根
             artifact: d.glob, // 产物 glob 相对工程根，已按 finalName 推导
-            // args 留空：buildCommand 里 maven 分支已经内置 -DskipTests，再填会重复
-            build: { tool: p.tool === 'gradle' ? 'gradle' : 'maven', args: [], command: '' },
+            // 单产物 args 留空：buildCommand 里 maven 分支已经内置 -DskipTests，再填会重复
+            build: { tool: p.tool === 'gradle' ? 'gradle' : 'maven', args, command: '' },
           },
         });
+        done.push(keyOf(p, d));
       }
     } catch (e) {
       btn.disabled = false;
       btn.textContent = old;
+      if (done.length) {
+        done.forEach((k) => justImported.add(k));
+        paintResult();
+        changed();
+      }
       return toast(e.message, 'err');
     }
-    list.forEach((p) => justImported.add(p.path));
-    toast(`已导入 ${list.length} 个工程`, 'ok');
+    done.forEach((k) => justImported.add(k));
+    toast(`已导入 ${done.length} 个模块`, 'ok');
     paintResult();
     changed(); // 列表重绘时会把这个扫描面板原样放回去
   };
 
   const paintResult = () => {
-    const pending = pendingImportable();
-    const singles = projs.filter((p) => importable(p)).length;
-    const multis = projs.filter((p) => !p.library && p.deployables.length > 1).length;
+    const pendingSingle = pendingUnits(false);
+    const pendingAll = pendingUnits(true);
+    const singles = deployableProjs().filter((p) => p.deployables.length === 1).length;
+    const multis = deployableProjs().filter((p) => p.deployables.length > 1).length;
     const libs = projs.filter((p) => p.library).length;
+    const multiPending = pendingAll.length - pendingSingle.length;
 
     res.innerHTML = `<div class="row">
         <span class="muted">在 ${esc(shortPath(root))} 找到 ${projs.length} 个工程：
           单产物 ${singles} 个${multis ? ` · 多产物 ${multis} 个` : ''}${libs ? ` · 纯库 ${libs} 个` : ''}</span>
-        ${pending.length ? `<button class="btn primary sm" id="impAll">导入 ${pending.length} 个单产物工程</button>` : ''}
+        ${pendingSingle.length ? `<button class="btn primary sm" id="impAll">导入 ${pendingSingle.length} 个单产物工程</button>` : ''}
+        ${
+          multiPending > 0
+            ? `<button class="mini" id="impMulti" title="多产物工程的每个 jar 会各建一个模块（共用工程根，产物 glob 已填好，构建时只打对应子模块）">再导入 ${multiPending} 个多产物 jar</button>`
+            : ''
+        }
       </div>
       <div class="scan-projects">
         ${projs
           .map((p) => {
-            const done = !isPending(p);
             const n = p.deployables.length;
             const badge = p.library
               ? '<span class="badge">纯库</span>'
               : n === 1
                 ? '<span class="badge ok">1 个产物</span>'
                 : `<span class="badge warn">${n} 个产物</span>`;
-            const btn =
-              p.library || n !== 1
-                ? ''
-                : done
-                  ? '<span class="badge">已导入</span>'
-                  : '<button class="mini" data-act="imp">导入</button>';
+            const anyPending = p.deployables.some((d) => isPending(p, d));
             const arts = p.library
               ? '<span class="msg muted">没有 spring-boot 可执行 jar（框架/公共库工程）</span>'
               : p.deployables
-                  .map(
-                    (d) => `<div class="scan-art">
+                  .map((d) => {
+                    const done = !isPending(p, d);
+                    const others = (d.others || []).filter((o) => o.name);
+                    return `<div class="scan-art">
                       <span class="scan-art-mod">${esc(d.rel)}</span>
                       <span class="scan-art-glob" title="相对工程根的产物 glob">${esc(d.glob)}</span>
                       ${d.verified ? '<span class="badge ok" title="target 里已有匹配的 jar">已验证</span>' : ''}
-                    </div>`
-                  )
+                      ${
+                        !done && others.length
+                          ? `<span class="badge warn" title="该工程已登记模块 ${esc(
+                              others.map((o) => `${o.name}（${o.artifact || '默认 glob'}）`).join('、')
+                            )}，产物 glob 与这里推导的不同">已有模块 ${esc(others.map((o) => o.name).join('、'))}</span>`
+                          : ''
+                      }
+                      <span class="grow"></span>
+                      ${
+                        done
+                          ? '<span class="badge">已导入</span>'
+                          : `<button class="mini" data-act="imp" data-glob="${esc(d.glob)}" title="导入成独立模块：${esc(
+                              p.deployables.length === 1 ? p.artifactId : d.artifactId
+                            )}">导入</button>`
+                      }
+                    </div>`;
+                  })
                   .join('');
             const hint =
               !p.library && n > 1
-                ? '<span class="msg muted">一个工程打出多个可执行 jar（job / facade / sidecar…），发哪个需要选——方案待定，暂不能一键导入</span>'
+                ? '<span class="msg muted">一个工程打出多个可执行 jar（job / facade / sidecar…）：每个产物单独导入成独立模块，路径都是工程根，只构建对应子模块；发哪个就建哪条部署关系</span>'
                 : '';
-            return `<div class="scan-proj ${done ? 'imported' : ''}" data-path="${esc(p.path)}">
+            return `<div class="scan-proj ${!p.library && !anyPending ? 'imported' : ''}" data-path="${esc(p.path)}">
               <div class="scan-proj-head">
                 <b>${esc(p.artifactId)}</b>
                 ${badge}
                 <span class="path" title="${esc(p.path)}">${esc(p.rel || p.path)}</span>
                 <span class="muted">${p.moduleCount} 个子模块</span>
-                <span class="grow"></span>
-                ${btn}
               </div>
               <div class="scan-proj-arts">${arts}</div>
               ${hint}
@@ -377,12 +424,16 @@ export async function scanCode() {
       </div>`;
 
     const all = $('#impAll', res);
-    if (all) all.onclick = () => imp(pending, all);
+    if (all) all.onclick = () => imp(pendingSingle, all);
+    const multiBtn = $('#impMulti', res);
+    if (multiBtn) multiBtn.onclick = () => imp(pendingAll, multiBtn);
     $$('.scan-proj', res).forEach((row) => {
-      const btn = $('[data-act="imp"]', row);
-      if (!btn) return;
       const p = projs.find((x) => x.path === row.dataset.path);
-      if (p) btn.onclick = () => imp([p], btn);
+      if (!p) return;
+      $$('[data-act="imp"]', row).forEach((btn) => {
+        const d = p.deployables.find((x) => x.glob === btn.dataset.glob);
+        if (d) btn.onclick = () => imp([{ p, d }], btn);
+      });
     });
   };
 

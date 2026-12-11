@@ -23,7 +23,9 @@
 - 扫描结果按工程列出，每个工程给出**能打出来的可执行 jar**（`deployables`），glob 按 pom 的 `<finalName>` 自动推导
   （`driverCenter-${project.version}` → `driver-center-facade/target/driverCenter-*.jar`），target 里有现成 jar 时会顺手验证
 - **单产物工程可一键导入**：模块路径 = 工程根（整工程打包），产物 glob 已填好；「导入全部」只带单产物工程
-- 多产物工程（job + facade / sidecar 等）先只展示、不导入，等「发哪个」的方案定了再做；纯库工程（无 spring-boot 可执行 jar）标为「纯库」不导入
+- **多产物工程按产物拆成多个模块**（job + facade / sidecar 等）：每个 jar 可单独导入成独立模块（路径都是工程根、
+  产物 glob 各自填好、构建只打对应子模块 `-pl <子模块> -am`），发哪个就建哪条部署关系；纯库工程（无 spring-boot 可执行 jar）标为「纯库」不导入
+- 「已导入」改为按「工程根 + 产物 glob」判定（同工程多个模块不会互相误标）；工程根已登记模块但产物 glob 不同时提示「已有模块 xxx」
 - 返回里多了 `projects`（工程列表）和 `missing`（声明了但磁盘上没有的模块）
 - 模块表单去掉「浏览…」按钮（系统选择框已覆盖，不可用时才自动退回网页目录树）
 - 「构建参数」里贴整条 `mvn ...` 命令时按完整命令执行，不再二次拼接；表单 help 相应说明

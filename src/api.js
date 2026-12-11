@@ -289,8 +289,27 @@ export function createApi({ config, store, engine }) {
         const abs = absPath(searchParams.get('path') || '', base) || base;
         const r = scanModules(abs);
         const existing = new Set(config.data.modules.map((x) => x.path));
-        // 工程粒度：导入后模块 path 就是工程根，所以按工程根判「已导入」
-        r.projects = (r.projects || []).map((p) => ({ ...p, imported: existing.has(p.path) }));
+        // 产物粒度：一个工程打多个 jar 时，每个产物会拆成独立模块（path 相同、artifact 不同），
+        // 所以「已导入」要按「工程根 + 产物 glob」判，不能只看工程根
+        const existingArt = new Set(config.data.modules.map((x) => `${x.path}\n${x.artifact || ''}`));
+        const byPath = new Map();
+        for (const x of config.data.modules) {
+          if (!byPath.has(x.path)) byPath.set(x.path, []);
+          byPath.get(x.path).push(x);
+        }
+        r.projects = (r.projects || []).map((p) => ({
+          ...p,
+          imported: existing.has(p.path),
+          deployables: (p.deployables || []).map((d) => ({
+            ...d,
+            imported: existingArt.has(`${p.path}\n${d.glob}`),
+            // 同一个工程根已经登记了模块、但产物 glob 不是这个：多半是手工改过 glob，
+            // 告诉前端「已有模块 xxx」，别让人以为完全没配过
+            others: (byPath.get(p.path) || [])
+              .filter((x) => (x.artifact || '') !== d.glob)
+              .map((x) => ({ name: x.name, artifact: x.artifact || '' })),
+          })),
+        }));
         const importedProjects = new Set(r.projects.filter((p) => p.imported).map((p) => p.path));
         r.modules = r.modules.map((mm) => ({
           ...mm,
