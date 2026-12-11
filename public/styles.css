@@ -744,7 +744,7 @@ body {
    v2 · 页面骨架 / 表格式配置 / 抽屉表单
    ============================================================ */
 
-.main { padding: 0 0 90px; }
+.main { padding: 0 0 40px; }
 
 .page-head {
   display: flex;
@@ -856,19 +856,17 @@ body {
 }
 .branch-select:hover { border-color: rgba(183, 156, 255, 0.4); }
 
-/* 底部操作条 */
+/* 操作条：紧跟在部署关系下面，不悬浮 */
 .action-bar {
-  position: sticky;
-  bottom: 0;
-  z-index: 15;
   display: flex;
   align-items: flex-end;
   gap: 10px;
-  margin-top: 16px;
-  padding: 10px 24px;
-  background: rgba(10, 13, 19, 0.92);
-  backdrop-filter: blur(10px);
-  border-top: 1px solid var(--line);
+  margin: 14px 24px 0;
+  padding: 12px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
   flex-wrap: wrap;
 }
 .ab-count { font-size: 12.5px; color: var(--text-2); font-family: var(--mono); }
@@ -1316,3 +1314,32 @@ body {
 .hist-detail .ln.lv-error .tx { color: var(--red); }
 .hist-detail .ln.lv-warn .tx { color: #e3b341; }
 .hist-detail .ln.lv-ok .tx { color: var(--accent); }
+
+/* ==================== 部署页三段式布局 ====================
+   ① 部署关系：固定大小，内部滚动
+   ② 操作条（开始部署）：紧跟其后，不悬浮
+   ③ 发包详情：最下面 */
+#targetList {
+  height: 42vh;
+  min-height: 240px;
+  max-height: 560px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px 24px 6px;
+  border-bottom: 1px solid var(--line-soft);
+}
+#targetList > * { flex-shrink: 0; } /* 固定高度 + 内部滚动，别把分组压扁 */
+#targetList > .group:last-child { margin-bottom: 0; }
+
+.sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 18px 24px 0;
+  flex-wrap: wrap;
+}
+.sec-head .sec-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.sec-head .muted { font-size: 11.5px; }
+
+.view #runs,
+.view #batchSummary { margin-left: 24px; margin-right: 24px; }

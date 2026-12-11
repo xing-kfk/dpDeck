@@ -269,10 +269,10 @@ export function startBatch(runIds, runs) {
     box.prepend(root);
     connectStream(id);
   }
-  // 一次发太多条时，自动把进度收进底部操作栏，别把页面撑满
+  // 一次发太多条时，自动把进度收起，别把页面撑满
   if (runIds.length > 3) {
     runsDockOpen = false;
-    toast(`已把 ${runIds.length} 条部署进度收进底部操作栏，点「展开进度」查看`);
+    toast(`已把 ${runIds.length} 条部署进度收起，点操作条上的「展开进度」查看`);
   } else {
     runsDockOpen = true;
   }
@@ -431,7 +431,7 @@ export function tickDurations() {
   updateRunsDock();
 }
 
-/* ==================== 进度收纳（收进底部悬浮操作栏） ==================== */
+/* ==================== 进度收纳（收进操作条） ==================== */
 let runsDockOpen = true;
 let dockText = '';
 
