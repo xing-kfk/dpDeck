@@ -13,6 +13,25 @@ export class DeployEngine {
     this.config = config;
     this.store = store;
     this.active = new Map(); // runId -> {abort, tail}
+    this.buildLocks = new Map(); // 构建目录 -> 排队链
+  }
+
+  /**
+   * 同一个构建目录串行执行（聚合工程整包构建时，facade/job 并发会互相污染 target/）
+   */
+  async withBuildLock(key, fn) {
+    const prev = this.buildLocks.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const chain = prev.then(() => gate);
+    this.buildLocks.set(key, chain);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.buildLocks.get(key) === chain) this.buildLocks.delete(key);
+    }
   }
 
   /**
@@ -147,7 +166,9 @@ export class DeployEngine {
       store.phaseDone(run, 'source', { detail: `${src.branch} @ ${src.commit}` });
 
       const moduleDir = src.mode === 'direct' ? profile.moduleAbs : path.resolve(src.dir, profile.module);
-      const buildCwd = src.mode === 'direct' ? profile.moduleAbs : path.resolve(src.dir, profile.buildCwdRel || '.');
+      // 构建一律在「仓库根」执行：命令里的 -f 用的是相对路径（pom.xml），
+      // worktree 检出时必须落在 worktree 里，不能打回原工作区。
+      const buildCwd = src.mode === 'direct' ? profile.workspace || profile.moduleAbs : src.dir;
 
       // ---------- 3. 打包 ----------
       store.phaseStart(run, 'build');
@@ -170,11 +191,16 @@ export class DeployEngine {
       });
       profile.buildCommand = buildCmd;
       log('build', 'info', `执行: ${buildCmd}`);
-      const b = await exec('bash', ['-lc', buildCmd], {
-        cwd: buildCwd,
-        env: buildEnv,
-        onLine: onCmdLine('build'),
-        signal,
+      // 同一个工程目录（同一 worktree）同时只允许一个构建：
+      // 聚合工程现在整包构建，facade + job 两条关系一起部署时并发写 target/ 会互相踩。
+      const b = await this.withBuildLock(buildCwd, async () => {
+        if (signal.aborted) throw new Error('已取消');
+        return exec('bash', ['-lc', buildCmd], {
+          cwd: buildCwd,
+          env: buildEnv,
+          onLine: onCmdLine('build'),
+          signal,
+        });
       });
       if (signal.aborted) throw new Error('已取消');
       if (b.code !== 0) {

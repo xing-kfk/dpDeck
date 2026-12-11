@@ -359,8 +359,45 @@ export function scanModules(root, { maxDepth = 4, maxModules = 300 } = {}) {
 }
 
 /**
+ * 剥掉 Maven 的 reactor 选择器（-pl/--projects/-am/--also-make/-amd）。
+ *
+ * 聚合工程必须从**最外层**整包构建：只挑子模块（-pl xxx -am）时，
+ * 兄弟模块没进 reactor、或者依赖的是仓库里没声明的模块，就会直接报错。
+ * 整包构建慢一点，但不会因为模块间依赖而失败。
+ *
+ * @returns {{args:string[], ignored:string[]}}
+ */
+export function stripReactorSelectors(list) {
+  const out = [];
+  const ignored = [];
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i];
+    if (/^(-pl|--projects)$/.test(a)) {
+      ignored.push(a);
+      const next = list[i + 1];
+      if (next !== undefined && !next.startsWith('-')) {
+        ignored.push(next);
+        i++;
+      }
+      continue;
+    }
+    if (/^(-pl|--projects)=/.test(a) || /^(-am|--also-make|-amd|--also-make-dependents)$/.test(a)) {
+      ignored.push(a);
+      continue;
+    }
+    out.push(a);
+  }
+  return { args: out, ignored };
+}
+
+/**
  * 生成构建命令
- * 仓库根有 pom 且模块在仓库内 → mvn -pl <rel> -am；否则 -f <module>/pom.xml
+ *
+ * 一律在**仓库根（最外层）**执行：
+ *   - Maven：mvn -B -ntp -f pom.xml -DskipTests package，-f 用相对路径，
+ *     这样 worktree 检出时打的是 worktree 里的代码，而不是原工作区。
+ *   - Gradle：./gradlew bootJar（聚合工程同样整包）。
+ * 构建参数里的 -pl/-am 会被剥掉（见 stripReactorSelectors）。
  */
 export function buildCommand({ tool = 'maven', args = [], command = '', modulePath, repoRoot }) {
   if (tool === 'custom' && command) return command;
@@ -369,16 +406,26 @@ export function buildCommand({ tool = 'maven', args = [], command = '', modulePa
   // 直接当完整命令用，别再拼成 "mvn ... package mvn clean package"，那是 Unknown lifecycle phase "mvn"。
   const wholeCmd = list.find((a) => /^(\.\/)?(mvnw|mvn|gradlew|gradle)\b/.test(a));
   if (wholeCmd) return wholeCmd;
-  const argStr = list.join(' ');
+  const { args: kept } = stripReactorSelectors(list);
+  const argStr = kept.join(' ');
   const rel = repoRoot && modulePath ? path.relative(repoRoot, modulePath) : '';
+  const inRepo = rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const relPosix = inRepo ? rel.split(path.sep).join('/') : '';
+
   if (tool === 'gradle') {
-    const g = rel ? `:${rel.split(path.sep).join(':')}` : '';
-    return `./gradlew ${g}:bootJar ${argStr}`.trim();
+    // 同样最外层整包；不指定 :module:bootJar
+    return `./gradlew bootJar ${argStr}`.trim();
   }
-  const rootPom = repoRoot ? path.join(repoRoot, 'pom.xml') : null;
-  if (rootPom && fs.existsSync(rootPom) && rel && rel !== '') {
-    return `mvn -B -ntp -pl ${rel.split(path.sep).join('/')} -am -DskipTests package ${argStr}`.trim();
+
+  // 仓库根就有 pom：最外层整包构建（-f 用相对路径，跟着 cwd 走）
+  if (repoRoot && inRepo && fs.existsSync(path.join(repoRoot, 'pom.xml'))) {
+    return `mvn -B -ntp -f pom.xml -DskipTests package ${argStr}`.trim();
   }
+  // 仓库根没有 pom，但模块在仓库里：退到模块自己的 pom（仍用相对路径）
+  if (repoRoot && inRepo && relPosix && fs.existsSync(path.join(modulePath, 'pom.xml'))) {
+    return `mvn -B -ntp -f ${relPosix}/pom.xml -DskipTests package ${argStr}`.trim();
+  }
+  // 不在仓库里 / 没有仓库根：只能用绝对路径
   if (modulePath && fs.existsSync(path.join(modulePath, 'pom.xml'))) {
     return `mvn -B -ntp -f ${path.join(modulePath, 'pom.xml')} -DskipTests package ${argStr}`.trim();
   }

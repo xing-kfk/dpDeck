@@ -315,12 +315,9 @@ export async function scanCode() {
         const name = pickName(p, d, taken);
         taken.add(name);
         const multi = p.deployables.length > 1;
-        // 多产物：只打这个子模块（及其依赖），不然同一工程要整包打 N 遍
+        // 构建参数留空：聚合工程一律在**最外层**整包构建。
+        // 用 -pl 只挑子模块时，兄弟模块没进 reactor 会直接报错；产物靠 artifact glob 区分。
         const args = [];
-        if (multi && d.rel && d.rel !== '.') {
-          if (p.tool === 'gradle') args.push('-p', d.rel);
-          else args.push('-pl', d.rel, '-am');
-        }
         await api('/api/modules', {
           method: 'POST',
           body: {

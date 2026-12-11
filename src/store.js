@@ -21,6 +21,7 @@ import {
   findGitRoot,
   inspectPath,
   resolveModulePath,
+  stripReactorSelectors,
   template,
 } from './config.js';
 
@@ -621,6 +622,10 @@ export class Store {
     if (!fs.existsSync(moduleAbs)) warnings.push(`模块代码路径不存在：${moduleAbs}`);
     if (!repoRoot) warnings.push('没有找到 git 仓库根，无法按分支打包');
     if (!t.branch) warnings.push('未设置分支，将使用工作区当前分支');
+    const { ignored } = stripReactorSelectors((mod.build?.args || []).map((a) => String(a).trim()).filter(Boolean));
+    if (ignored.length) {
+      warnings.push(`已忽略构建参数 ${ignored.join(' ')}：聚合工程统一在最外层整包构建（只挑子模块容易因兄弟模块依赖而报错）`);
+    }
 
     return {
       id: t.id,
