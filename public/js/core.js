@@ -486,8 +486,8 @@ export const MODULE_FIELDS = [
       { value: 'custom', label: '自定义命令' },
     ],
   },
-  { key: 'artifact', label: '产物 glob', type: 'text', default: 'target/*.jar', help: '相对模块目录，如 target/*.jar' },
-  { key: 'buildArgs', label: '构建参数', type: 'list', full: true, placeholder: '-DskipTests, -Pprod', help: '逗号分隔' },
+  { key: 'artifact', label: '产物 glob', type: 'text', default: 'target/*.jar', help: '相对模块目录；多模块工程用 **/target/*.jar（支持 **）' },
+  { key: 'buildArgs', label: '构建参数', type: 'list', full: true, placeholder: '-DskipTests, -Pprod', help: '只填参数，逗号分隔；不要贴整条 mvn 命令（要整条命令请把构建方式选「自定义命令」）' },
   {
     key: 'buildCommand',
     label: '自定义构建命令',

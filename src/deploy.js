@@ -303,13 +303,23 @@ export class DeployEngine {
       log('watch', 'info', `${logSource === 'output' ? '跟踪命令输出' : '跟踪日志文件'} ${logPath} · 成功判定 /${profile.log.success}/ · 超时 ${profile.log.timeoutSec}s`);
       run.result.logPath = logPath;
 
+      // 进程存活探测只能盯「应用自身」的 pid。
+      // 通过 .sh 启动脚本拉起应用时，$! 拿到的是脚本 pid，脚本 restart 完就正常退出，
+      // 拿它判活会在应用真正打印 Started 之前误判「进程已退出」。
+      // 应用自己写了 logs/app.pid（pidFromFile）时以它为准；脚本型启动一律改由日志信号判定。
+      const scriptLike = /\.(sh|bash)\b|\b(bash|sh)\s+-c\b/i.test(profile.startCommand || profile.script || '');
+      const checkAlive = !!pid && (!!pidFromFile || !scriptLike);
+      if (pid && !checkAlive) {
+        log('start', 'info', '脚本型启动：launcher 退出属正常，改由日志信号判定启动结果（不做 pid 存活探测）');
+      }
+
       const watch = await this.watchStartup({
         transport,
         run,
         logPath,
         profile,
         signal,
-        pid,
+        pid: checkAlive ? pid : null,
         handle,
       });
 

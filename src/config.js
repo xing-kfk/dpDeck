@@ -119,7 +119,12 @@ export function scanModules(root, { maxDepth = 6 } = {}) {
  */
 export function buildCommand({ tool = 'maven', args = [], command = '', modulePath, repoRoot }) {
   if (tool === 'custom' && command) return command;
-  const argStr = (args || []).join(' ');
+  const list = (args || []).map((a) => String(a).trim()).filter(Boolean);
+  // 容错：有人在「构建参数」里贴了整条命令（mvn clean package -DskipTests）。
+  // 直接当完整命令用，别再拼成 "mvn ... package mvn clean package"，那是 Unknown lifecycle phase "mvn"。
+  const wholeCmd = list.find((a) => /^(\.\/)?(mvnw|mvn|gradlew|gradle)\b/.test(a));
+  if (wholeCmd) return wholeCmd;
+  const argStr = list.join(' ');
   const rel = repoRoot && modulePath ? path.relative(repoRoot, modulePath) : '';
   if (tool === 'gradle') {
     const g = rel ? `:${rel.split(path.sep).join(':')}` : '';
