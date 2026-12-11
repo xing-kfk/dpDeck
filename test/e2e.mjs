@@ -60,7 +60,7 @@ async function main() {
   const info = setupDemo({ quiet: true });
   console.log(`\n  dpDeck E2E (v2) · 演示目录 ${info.workspace}\n`);
 
-  const child = spawn('node', ['server.js', '--config', 'demo/dpdeck.demo.json', '--port', String(PORT)], {
+  const child = spawn('node', ['server.js', '--config', info.config, '--port', String(PORT)], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });

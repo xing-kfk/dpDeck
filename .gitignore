@@ -7,9 +7,6 @@ node_modules/
 *.db-shm
 *.log
 
-# 演示环境：全部是 scripts/gen-demo.mjs 生成出来的，不进仓库
-demo/
-
 # 编辑器 / 系统
 .idea/
 .workbuddy/

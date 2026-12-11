@@ -1,22 +1,26 @@
 /**
- * 生成演示环境（v2 数据模型）。所有产物都写在 <项目根>/demo/，该目录不进 git。
+ * 生成演示环境（v2 数据模型）。产物写在 ~/.dpdeck/demo/，**不在项目仓库里**，
+ * 所以项目目录不会出现嵌套 git 仓库（IDEA 不会多出 develop / release\1.2 分支）。
  *
- *   node scripts/gen-demo.mjs
+ *   node scripts/gen-demo.mjs        # 可用 DPDECK_DEMO_DIR=/path 换位置
  * 产物：
- *  - demo/workspace        一个多模块「单仓」：2 个正常服务 + 1 个启动失败的服务
- *  - demo/hosts/           模拟服务器目录（transport: local，不需要真 SSH）
- *  - demo/dpdeck.demo.json 种子数据（三张表），首次启动会导入 demo/dpdeck.demo.db
+ *  - <demo>/workspace        一个多模块「单仓」：2 个正常服务 + 1 个启动失败的服务
+ *  - <demo>/hosts/           模拟服务器目录（transport: local，不需要真 SSH）
+ *  - <demo>/dpdeck.demo.json 种子数据（三张表），首次启动会导入 <demo>/dpdeck.demo.db
  *
  * 用它可以在没有任何服务器的情况下完整跑通「打包 → 上传 → 启动 → 看日志 → 关流」。
  */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
-const DEMO = path.join(ROOT, 'demo'); // 生成物目录，整目录被 .gitignore 忽略
+// 演示环境放在仓库外：项目里不会有嵌套 git 仓库，也不受 .gitignore 影响
+const DEMO = process.env.DPDECK_DEMO_DIR
+  ? path.resolve(process.env.DPDECK_DEMO_DIR)
+  : path.join(os.homedir(), '.dpdeck', 'demo');
 const WS = path.join(DEMO, 'workspace');
 const HOSTS = path.join(DEMO, 'hosts');
 
@@ -257,8 +261,8 @@ export function setupDemo({ quiet = false } = {}) {
     console.log(`  模块       ${modules.map((m) => m.name).join(', ')}`);
     console.log(`  部署关系   ${targets.length} 条（test × 3 + staging × 1）`);
     console.log(`  分支       ${info.branches.join(', ')}（当前 ${info.branch}）`);
-    console.log('\n启动: node server.js --config demo/dpdeck.demo.json --port 7789');
-    console.log('（demo/ 整个目录不进 git，随时可删可重建）');
+    console.log(`\n启动: node server.js --config "${info.config}" --port 7789`);
+    console.log('（演示数据在仓库外，随时可删可重建；项目目录不会被污染）');
   }
   return info;
 }

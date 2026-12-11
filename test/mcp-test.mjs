@@ -90,8 +90,8 @@ function mcpClient() {
 }
 
 async function main() {
-  setupDemo({ quiet: true });
-  const server = spawn(process.execPath, ['server.js', '--config', 'demo/dpdeck.demo.json', '--port', String(PORT)], {
+  const info = setupDemo({ quiet: true });
+  const server = spawn(process.execPath, ['server.js', '--config', info.config, '--port', String(PORT)], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });

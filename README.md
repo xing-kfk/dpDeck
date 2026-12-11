@@ -34,9 +34,9 @@ dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用
 node server.js --port 7788
 #   →  http://127.0.0.1:7788
 
-# 2. 想先空手摸一遍：生成离线演示环境到 demo/（本地目录当服务器，不需要真 SSH）
+# 2. 想先空手摸一遍：生成离线演示环境（产物在 ~/.dpdeck/demo/，不污染项目目录）
 node scripts/gen-demo.mjs
-node server.js --config demo/dpdeck.demo.json --port 7789
+node server.js --config "$HOME/.dpdeck/demo/dpdeck.demo.json" --port 7789
 
 # 3. 检查
 node scripts/smoke.mjs   # 秒级冒烟：健康检查 + 三张表读写 + 部署关系解析（改完随手跑）
@@ -241,7 +241,7 @@ src/api.js             REST + SSE
 public/js/             core（表单引擎）/ state / deploy / pages / app
 mcp/dpdeck-mcp.js      MCP stdio server
 mcp/tools.js           工具定义（Web 与 MCP 共用）
-scripts/gen-demo.mjs   生成演示环境到 demo/（demo/ 整个目录不进 git）
+scripts/gen-demo.mjs   生成演示环境到 ~/.dpdeck/demo/（仓库外，可 DPDECK_DEMO_DIR 改位置）
 scripts/smoke.mjs      秒级接口冒烟
 test/                  e2e + MCP 自测
 examples/              真实场景配置示例（dpdeck.example.json）

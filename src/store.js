@@ -51,7 +51,7 @@ function resolvePaths(file, baseDir) {
   const abs = file ? expandHome(file, baseDir) : null;
   if (abs && /\.(db|sqlite|sqlite3)$/i.test(abs)) return { dbFile: abs, seedFile: null };
   if (abs) {
-    // 给了种子文件：库名跟着种子走（demo/dpdeck.demo.json → demo/dpdeck.demo.db）
+    // 给了种子文件：库名跟着种子走（x/dpdeck.demo.json → x/dpdeck.demo.db）
     const base = path.basename(abs).replace(/\.(json|ya?ml)$/i, '');
     return { dbFile: path.join(path.dirname(abs), `${base}.db`), seedFile: abs };
   }
