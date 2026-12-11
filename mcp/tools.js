@@ -172,5 +172,3 @@ export const TOOLS = [
     },
   },
 ];
-
-export const TOOL_NAMES = TOOLS.map((t) => t.name);

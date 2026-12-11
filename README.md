@@ -38,9 +38,10 @@ node server.js --port 7788
 node scripts/gen-demo.mjs
 node server.js --config demo/dpdeck.demo.json --port 7789
 
-# 3. 自测（完全离线）
-node test/e2e.mjs        # 44 项：部署链路 + 启动失败识别 + worktree 切分支 + 三张表 CRUD
-node test/mcp-test.mjs   # 32 项：MCP 握手 / 工具 / 部署 / 日志 / 用 AI 改配置
+# 3. 检查
+node scripts/smoke.mjs   # 秒级冒烟：健康检查 + 三张表读写 + 部署关系解析（改完随手跑）
+node test/e2e.mjs        # 全量：部署链路 + 启动失败识别 + worktree 切分支 + CRUD
+node test/mcp-test.mjs   # 全量：MCP 握手 / 工具 / 部署 / 日志 / 用 AI 改配置
 ```
 
 第一次打开是空的，按这个顺序点（三分钟能配完）：
@@ -241,6 +242,7 @@ public/js/             core（表单引擎）/ state / deploy / pages / app
 mcp/dpdeck-mcp.js      MCP stdio server
 mcp/tools.js           工具定义（Web 与 MCP 共用）
 scripts/gen-demo.mjs   生成演示环境到 demo/（demo/ 整个目录不进 git）
+scripts/smoke.mjs      秒级接口冒烟
 test/                  e2e + MCP 自测
 examples/              真实场景配置示例（dpdeck.example.json）
 ```

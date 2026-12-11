@@ -295,18 +295,3 @@ export function writeAll(db, data) {
     throw e;
   }
 }
-
-export function dbStats(db) {
-  const one = (sql) => {
-    try {
-      return db.prepare(sql).get().c;
-    } catch {
-      return 0;
-    }
-  };
-  return {
-    servers: one('SELECT COUNT(*) c FROM servers'),
-    modules: one('SELECT COUNT(*) c FROM modules'),
-    targets: one('SELECT COUNT(*) c FROM targets'),
-  };
-}

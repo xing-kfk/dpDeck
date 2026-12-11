@@ -15,7 +15,7 @@ import { TOOLS } from './tools.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-const VERSION = '0.1.0';
+const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const PROTOCOL = '2024-11-05';
 
 const log = (...a) => process.stderr.write(`[dpdeck-mcp] ${a.join(' ')}\n`);

@@ -4,9 +4,10 @@ import { inspectPath, scanModules } from './config.js';
 import { gitInfo } from './git.js';
 import { Transport } from './transport.js';
 import { TERMINAL } from './runs.js';
+import { readFileSync } from 'node:fs';
 import { TOOLS } from '../mcp/tools.js';
 
-const VERSION = '0.2.0';
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_SCRIPT = path.join(ROOT, 'mcp', 'dpdeck-mcp.js');
 
