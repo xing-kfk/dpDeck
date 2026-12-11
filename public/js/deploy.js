@@ -342,7 +342,7 @@ function applyRun(c) {
     }
   }
   const running = (run.phases || []).find((p) => p.status === 'running');
-  refs.phase.textContent = running ? running.label : '';
+  refs.phase.textContent = running ? (running.detail ? `${running.label} · ${running.detail}` : running.label) : '';
 
   if (run.durationMs != null) refs.dur.textContent = fmtMs(run.durationMs);
   else refs.dur.textContent = fmtMs(Date.now() - (new Date(run.startedAt || run.createdAt).getTime() || Date.now()));

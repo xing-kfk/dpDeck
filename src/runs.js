@@ -111,6 +111,14 @@ export class RunStore {
     this.emit(run.id, { type: 'phase', phase: p });
   }
 
+  /** 阶段进行中更新 detail（比如上传百分比），走已有的 phase 事件，前端不用改 */
+  phaseProgress(run, key, detail) {
+    const p = run.phases.find((x) => x.key === key);
+    if (!p) return;
+    p.detail = detail;
+    this.emit(run.id, { type: 'phase', phase: p, status: run.status });
+  }
+
   log(run, phase, level, text) {
     const lines = String(text ?? '').split('\n');
     for (const t of lines) {

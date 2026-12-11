@@ -249,7 +249,19 @@ export class DeployEngine {
         }
       }
 
-      const up = await transport.upload(artifact, remoteFile, { signal, onLine: (lvl, t) => log('upload', lvl === 'warn' ? 'warn' : 'info', t) });
+      let lastPct = -1;
+      const up = await transport.upload(artifact, remoteFile, {
+        signal,
+        onLine: (lvl, t) => log('upload', lvl === 'warn' ? 'warn' : 'info', t),
+        onProgress: ({ sent, total, pct }) => {
+          if (pct === lastPct) return;
+          lastPct = pct;
+          const detail = `上传中 ${pct}%（${(sent / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)}MB）`;
+          store.phaseProgress(run, 'upload', detail);
+          // 每 10% 留一行日志，百分比本身走 SSE 实时刷新
+          if (pct % 10 === 0) log('upload', 'info', detail);
+        },
+      });
       run.result.remoteFile = remoteFile;
       run.result.remoteDir = remoteDir;
       run.result.artifactBytes = up.size;

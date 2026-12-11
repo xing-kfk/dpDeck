@@ -161,8 +161,8 @@ export class Transport {
     return exec(inv.cmd, inv.args, { onLine, signal, env: inv.env });
   }
 
-  /** 上传（stdin 流式 + 字节数校验），返回 {path,size} */
-  async upload(localFile, remoteFile, { onLine, signal } = {}) {
+  /** 上传（stdin 流式 + 字节数校验），返回 {path,size}。onProgress({sent,total,pct}) 汇报进度 */
+  async upload(localFile, remoteFile, { onLine, onProgress, signal } = {}) {
     const localSize = fs.statSync(localFile).size;
     onLine?.('info', `上传 ${path.basename(localFile)} (${(localSize / 1048576).toFixed(2)}MB) → ${this.server.name}:${remoteFile}`);
 
@@ -171,6 +171,7 @@ export class Transport {
       const tmp = `${remoteFile}.uploading`;
       fs.copyFileSync(localFile, tmp);
       fs.renameSync(tmp, remoteFile);
+      onProgress?.({ sent: localSize, total: localSize, pct: 100 });
       return { path: remoteFile, size: localSize };
     }
 
@@ -180,8 +181,21 @@ export class Transport {
 
     const tmp = `${remoteFile}.uploading`;
     const upInv = this.sshInvocation(`cat > ${q(tmp)}`);
+    // 统计已经喂给 ssh 的字节数：管道有背压，读得多快基本就传得多快
+    const src = fs.createReadStream(localFile);
+    if (onProgress) {
+      let sent = 0;
+      src.on('data', (chunk) => {
+        sent += chunk.length;
+        onProgress({
+          sent,
+          total: localSize,
+          pct: localSize ? Math.min(100, Math.floor((sent * 100) / localSize)) : 100,
+        });
+      });
+    }
     const up = await exec(upInv.cmd, upInv.args, {
-      input: fs.createReadStream(localFile),
+      input: src,
       signal,
       env: upInv.env,
       onLine: (s, l) => onLine?.(s === 'stderr' ? 'warn' : 'info', l),
