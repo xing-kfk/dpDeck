@@ -5,12 +5,16 @@
  *   modules  —— 代码模块（本地路径、构建方式、产物、默认日志规则）
  *   targets  —— 部署关系（某台服务器上的某个模块：分支、远端目录、启动脚本、端口、日志）
  *
- * 落盘：dpdeck.json（跟仓库一起走，便于团队共享）；旧版 dpdeck.yaml 会自动迁移。
+ * 落盘：SQLite（dpdeck.db，见 src/db.js），一次 CRUD = 一个事务。
+ * 旧的 dpdeck.json / dpdeck.yaml 只在库为空时作为种子导入一次，之后不再读它。
+ * 需要给团队共享/进 git 时，用「导出 JSON」把当前库导成 dpdeck.json。
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { expandHome, deepMerge, shortId } from './util.js';
 import { parseConfigText } from './yaml.js';
+import { isEmpty, openDb, readAll, sqliteHint, writeAll } from './db.js';
+import { decryptSecret, encryptSecret, hasSecret } from './secret.js';
 import {
   GLOBAL_DEFAULTS,
   buildCommand,
@@ -20,7 +24,8 @@ import {
   template,
 } from './config.js';
 
-export const CONFIG_FILES = ['dpdeck.json', 'dpdeck.yaml', 'dpdeck.yml'];
+export const SEED_FILES = ['dpdeck.json', 'dpdeck.yaml', 'dpdeck.yml'];
+export const DB_FILE = 'dpdeck.db';
 
 const slug = (s) =>
   String(s || '')
@@ -36,12 +41,33 @@ function pick(obj, keys) {
   return out;
 }
 
+/**
+ * 解析存储路径
+ *  --config 给 .db/.sqlite → 就是数据库文件
+ *  --config 给 .json/.yaml → 当作种子（导入用），数据库放同目录 dpdeck.db
+ *  不给 → <baseDir>/dpdeck.db，同目录有 dpdeck.json/yaml 就当种子
+ */
+function resolvePaths(file, baseDir) {
+  const abs = file ? expandHome(file, baseDir) : null;
+  if (abs && /\.(db|sqlite|sqlite3)$/i.test(abs)) return { dbFile: abs, seedFile: null };
+  if (abs) {
+    // 给了种子文件：库名跟着种子走（demo/dpdeck.demo.json → demo/dpdeck.demo.db）
+    const base = path.basename(abs).replace(/\.(json|ya?ml)$/i, '');
+    return { dbFile: path.join(path.dirname(abs), `${base}.db`), seedFile: abs };
+  }
+  const seedFile = SEED_FILES.map((f) => path.join(baseDir, f)).find((f) => fs.existsSync(f)) || null;
+  return { dbFile: path.join(baseDir, DB_FILE), seedFile };
+}
+
 export class Store {
   constructor({ file, baseDir } = {}) {
     this.baseDir = baseDir || process.cwd();
-    this.explicitFile = file ? expandHome(file, this.baseDir) : null;
-    this.file = null;
+    const { dbFile, seedFile } = resolvePaths(file, this.baseDir);
+    this.dbFile = dbFile;
+    this.seedFile = seedFile;
+    this.file = dbFile; // 对外统一用 file 表示存储位置
     this.legacyFile = null;
+    this.db = null;
     this.data = this.empty();
     this.error = null;
     this.load();
@@ -62,36 +88,80 @@ export class Store {
 
   load() {
     this.error = null;
-    const candidates = this.explicitFile
-      ? [this.explicitFile]
-      : CONFIG_FILES.map((f) => path.join(this.baseDir, f));
-    const target = candidates.find((f) => fs.existsSync(f));
-
-    if (!target) {
-      this.file = this.explicitFile || path.join(this.baseDir, 'dpdeck.json');
-      this.data = this.empty();
-      this.data.workspace = this.baseDir;
-      return this;
-    }
-
-    try {
-      const raw = fs.readFileSync(target, 'utf8');
-      if (target.endsWith('.json')) {
-        const parsed = JSON.parse(raw);
-        this.data = this.normalize(parsed);
-        this.file = target;
-      } else {
-        const legacy = parseConfigText(raw);
-        this.data = this.normalize(this.migrateLegacy(legacy));
-        this.legacyFile = target;
-        this.file = target.replace(/\.ya?ml$/, '.json');
+    if (!sqliteHint()) {
+      try {
+        this.db = openDb(this.dbFile);
+        const d = readAll(this.db);
+        if (isEmpty(d)) {
+          const seeded = this.readSeed();
+          this.data = seeded ? this.normalize(seeded.value) : this.empty();
+          if (!this.data.workspace) this.data.workspace = this.baseDir;
+          if (seeded) this.legacyFile = seeded.from;
+          this.save();
+        } else {
+          this.data = this.normalize(d);
+        }
+      } catch (e) {
+        this.error = e.message;
+        this.db = null;
       }
-    } catch (e) {
-      this.error = e.message;
-      this.file = target.replace(/\.ya?ml$/, '.json');
+    } else {
+      this.error = sqliteHint();
     }
     return this;
   }
+
+  /** 读一次旧配置文件（json 或 yaml），只在库为空时用 */
+  readSeed() {
+    if (!this.seedFile || !fs.existsSync(this.seedFile)) return null;
+    try {
+      const raw = fs.readFileSync(this.seedFile, 'utf8');
+      const value = this.seedFile.endsWith('.json') ? JSON.parse(raw) : this.migrateLegacy(parseConfigText(raw));
+      return { value, from: this.seedFile };
+    } catch (e) {
+      this.error = `种子文件解析失败（${this.seedFile}）：${e.message}`;
+      return null;
+    }
+  }
+
+  /** 把内存里的三张表整体写进数据库（单事务，原子） */
+  save() {
+    if (!this.db) throw new Error(this.error || '数据库未打开');
+    this.data.version = 2;
+    writeAll(this.db, this.data);
+    return this.dbFile;
+  }
+
+  /** 导出成 JSON 文本（给「高级」页看 / 给 git 提交用） */
+  rawJson() {
+    return `${JSON.stringify(this.data, null, 2)}\n`;
+  }
+
+  saveRawJson(text) {
+    parseConfigText(text); // 只做语法校验，JSON 也走这里
+    const parsed = JSON.parse(text);
+    this.data = this.normalize(parsed);
+    this.save();
+    return this.dbFile;
+  }
+
+  /** 导出到磁盘（默认 <baseDir>/dpdeck.json），用于进 git / 交接 */
+  exportJson(target) {
+    const file = target ? expandHome(target, this.baseDir) : path.join(this.baseDir, 'dpdeck.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, this.rawJson(), 'utf8');
+    return file;
+  }
+
+  close() {
+    try {
+      this.db?.close();
+    } catch {
+      /* ignore */
+    }
+    this.db = null;
+  }
+
 
   normalize(d) {
     const out = this.empty();
@@ -106,6 +176,8 @@ export class Store {
       port: Number(s.port || 22),
       user: s.user || 'root',
       keyPath: s.keyPath || s.key || '',
+      // 密文入库：历史配置里的明文密码在这里顺手加密一次
+      password: s.password ? encryptSecret(s.password) : '',
       passwordEnv: s.passwordEnv || '',
       baseDir: s.baseDir || '/data/apps',
       sshOptions: s.sshOptions || [],
@@ -225,24 +297,6 @@ export class Store {
     return { version: 2, workspace: wsAbs, servers, modules, targets, defaults: GLOBAL_DEFAULTS };
   }
 
-  save() {
-    if (!this.file) this.file = path.join(this.baseDir, 'dpdeck.json');
-    this.data.version = 2;
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file, `${JSON.stringify(this.data, null, 2)}\n`, 'utf8');
-    return this.file;
-  }
-
-  saveRawJson(text) {
-    const parsed = JSON.parse(text); // 语法校验
-    this.data = this.normalize(parsed);
-    return this.save();
-  }
-
-  rawJson() {
-    return `${JSON.stringify(this.data, null, 2)}\n`;
-  }
-
   /* ==================== 服务器 ==================== */
 
   upsertServer(patch) {
@@ -254,6 +308,11 @@ export class Store {
 
     const fields = pick(patch, ['label', 'transport', 'host', 'port', 'user', 'keyPath', 'passwordEnv', 'baseDir', 'sshOptions', 'javaHome', 'note']);
     if (fields.port != null) fields.port = Number(fields.port) || 22;
+
+    // 密码：只接受明文输入，落库前加密；留空表示「不修改」，clearPassword:true 才是清空
+    if (patch.clearPassword) fields.password = '';
+    else if (typeof patch.password === 'string' && patch.password !== '') fields.password = encryptSecret(patch.password);
+
     const transport = fields.transport || srv?.transport || 'ssh';
     const host = fields.host ?? srv?.host ?? '';
     if (transport === 'ssh' && !host) throw new Error('ssh 服务器必须填写 host');
@@ -267,6 +326,7 @@ export class Store {
         port: 22,
         user: 'root',
         keyPath: '',
+        password: '',
         passwordEnv: '',
         baseDir: '/data/apps',
         sshOptions: [],
@@ -448,10 +508,22 @@ export class Store {
     return this.data.targets.find((t) => t.id === id) || null;
   }
 
-  /** 服务器实体 → 引擎用的连接参数 */
+  /** 服务器实体 → 引擎用的连接参数（密码在这里解密，仅供子进程环境变量用） */
   resolveServer(srv) {
     if (!srv) return null;
     const transport = srv.transport || 'ssh';
+    let password = '';
+    let passwordError = '';
+    if (srv.password) {
+      try {
+        password = decryptSecret(srv.password);
+      } catch (e) {
+        passwordError = e.message;
+      }
+    } else if (srv.passwordEnv) {
+      // 兼容老配置：密码放在环境变量里
+      password = process.env[srv.passwordEnv] || '';
+    }
     return {
       id: srv.id,
       name: srv.name,
@@ -461,10 +533,23 @@ export class Store {
       port: Number(srv.port || 22),
       user: srv.user || 'root',
       key: srv.keyPath ? expandHome(srv.keyPath, this.baseDir) : null,
-      password: srv.passwordEnv ? process.env[srv.passwordEnv] || null : null,
+      password: password || null,
+      passwordError: passwordError || null,
       baseDir: transport === 'local' ? expandHome(srv.baseDir, path.dirname(this.file || this.baseDir)) : srv.baseDir,
       sshOptions: srv.sshOptions || [],
       javaHome: srv.javaHome || '',
+    };
+  }
+
+  /** 对外展示用的服务器对象：密码只给「有没有」，不给密文也不给明文 */
+  publicServer(srv) {
+    if (!srv) return null;
+    const { password, passwordEnv, ...rest } = srv;
+    return {
+      ...rest,
+      hasPassword: hasSecret(password) || !!passwordEnv,
+      password: '',
+      passwordEnv: passwordEnv || '',
     };
   }
 
@@ -559,7 +644,7 @@ export class Store {
 
   view() {
     const servers = this.data.servers.map((s) => ({
-      ...s,
+      ...this.publicServer(s),
       baseDirResolved: this.resolveServer(s)?.baseDir || s.baseDir,
       targetsCount: this.data.targets.filter((t) => t.serverId === s.id).length,
     }));
@@ -611,7 +696,10 @@ export class Store {
 
     return {
       version: 2,
-      file: this.file,
+      storage: 'sqlite',
+      file: this.dbFile,
+      dbFile: this.dbFile,
+      seedFile: this.seedFile,
       legacyFile: this.legacyFile,
       workspace: this.data.workspace,
       defaults: this.data.defaults,

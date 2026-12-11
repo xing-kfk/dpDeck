@@ -27,7 +27,7 @@
       "port": 22,
       "user": "deploy",
       "keyPath": "~/.ssh/id_rsa",
-      "passwordEnv": "",
+      "password": "",
       "baseDir": "/data/apps",
       "sshOptions": [],
       "note": ""
@@ -41,7 +41,7 @@
       "port": 22,
       "user": "deploy",
       "keyPath": "~/.ssh/id_ed25519",
-      "passwordEnv": "",
+      "password": "",
       "baseDir": "/data/apps",
       "sshOptions": [],
       "note": ""
@@ -55,7 +55,7 @@
       "port": 22,
       "user": "deploy",
       "keyPath": "~/.ssh/id_rsa",
-      "passwordEnv": "",
+      "password": "",
       "baseDir": "/opt/apps",
       "sshOptions": ["ProxyJump=bastion.corp.local"],
       "note": ""

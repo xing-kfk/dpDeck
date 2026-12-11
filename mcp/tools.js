@@ -109,7 +109,7 @@ export const TOOLS = [
     name: 'dpdeck_upsert_server',
     title: '新增/修改服务器',
     description:
-      '新增或更新一台服务器。不传 id 就是新增。字段：name/host/port/user/keyPath/passwordEnv/baseDir/transport/sshOptions。',
+      '新增或更新一台服务器。不传 id 就是新增。字段：name/host/port/user/password/keyPath/baseDir/transport/sshOptions。传 password 即用账号密码登录（服务端加密保存，不落明文）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -120,7 +120,9 @@ export const TOOLS = [
         port: { type: 'number' },
         user: { type: 'string' },
         keyPath: { type: 'string' },
-        passwordEnv: { type: 'string', description: '密码所在的环境变量名（不要填明文密码）' },
+        password: { type: 'string', description: '登录密码（明文传入，服务端用 AES-256-GCM 加密后存库；已存在时留空表示不修改）' },
+        clearPassword: { type: 'boolean', description: '想清空已存密码时传 true' },
+        passwordEnv: { type: 'string', description: '（旧）密码所在的环境变量名，等同 password 的兼容写法' },
         baseDir: { type: 'string', description: '部署根目录，如 /data/apps' },
         transport: { type: 'string', enum: ['ssh', 'local'] },
         sshOptions: { type: 'array', items: { type: 'string' }, description: '如 ["ProxyJump=bastion.corp.local"]' },

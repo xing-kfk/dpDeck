@@ -17,7 +17,7 @@ dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用
 
 | 你要配的 | 在哪配 | 说明 |
 |---|---|---|
-| ① 服务器（3 台以上） | **服务器** 页 | host / 端口 / 账号 / 私钥 / 跳板机 / 部署根目录，可随时增删改 + 一键探活 |
+| ① 服务器（3 台以上） | **服务器** 页 | host / 端口 / 账号 + 密码（加密存本机）/ 私钥 / 跳板机 / 部署根目录，可随时增删改 + 一键探活 |
 | ② 每个模块在我本地的代码路径 | **模块** 页 | 本地路径（绝对或相对代码根）、构建方式、产物 glob；能一键扫描仓库自动导入 |
 | ③ 这台服务器上有哪些模块、各用哪个分支 | **部署关系** 页 | 一条记录 = 服务器 × 模块，带分支。同一模块可以挂到多台机器、不同分支 |
 | ④ 部署到服务器的哪个目录 | **部署关系** 页 | 远端目录，支持 `{baseDir}/{env}/{module}` 模板 |
@@ -30,7 +30,7 @@ dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用
 ## 快速开始
 
 ```bash
-# 1. 启动（Node 18.17+，无需 npm install）
+# 1. 启动（Node 22.5+，用内置 node:sqlite，无需 npm install）
 node server.js --port 7788
 #   →  http://127.0.0.1:7788
 
@@ -46,7 +46,7 @@ node test/mcp-test.mjs   # 32 项：MCP 握手 / 工具 / 部署 / 日志 / 用 
 第一次打开是空的，按这个顺序点（三分钟能配完）：
 
 ```
-服务器页 → ＋新增服务器（填 host、账号、私钥、部署根目录 /data/apps）
+服务器页 → ＋新增服务器（填 host、账号、密码、部署根目录 /data/apps，密码加密后存在本机）
 模块页   → 扫描代码目录 → 勾选导入（自动识别 Maven/Gradle 模块和本地路径）
 部署关系 → 批量添加 → 选服务器 + 多选模块 → 填环境（test）和分支（develop）
 部署页   → 勾选 → 开始部署
@@ -61,15 +61,35 @@ node test/mcp-test.mjs   # 32 项：MCP 握手 / 工具 / 部署 / 日志 / 用 
 - **模块**：表格维护模块与本地路径，路径不存在/不是 git 仓库会有红黄角标
 - **部署关系**：按服务器分组展示「这台机器上有哪些模块」，编辑远端目录、脚本、端口、日志正则
 - **历史**：每次部署落盘在 `~/.dpdeck/state/<repo>/history.jsonl`
-- **高级**：直接编辑底层 `dpdeck.json`（页面上所有操作都会写回它）
+- **高级**：看/改数据库的 JSON 视图（整体替换，带语法校验），一键导出 `dpdeck.json` 给 git
 
 刷新页面会恢复最近 30 分钟的任务卡片和日志，不会丢现场。
 
 ---
 
-## 数据结构（就是页面上的三张表）
+## 数据存在哪
 
-配置文件 `dpdeck.json`（放仓库根目录，跟着代码走）：
+**SQLite 单文件**：`dpdeck.db`（默认在启动目录，或用 `--config /path/dpdeck.db` 指定）。
+
+```
+dpdeck.db
+├─ servers   服务器        id/name/host/port/user/key_path/base_dir/ssh_options…
+├─ modules   模块          id/name/path/repo_root/build/artifact/extra/log…
+├─ targets   部署关系       server_id/module_id/env/branch/remote_dir/script/port/variables/log…
+└─ meta      workspace / defaults / version
+```
+
+- 每次在页面上的增删改 = 一个事务（`BEGIN IMMEDIATE … COMMIT`），WAL 模式，`foreign_keys=ON`，删服务器/模块会**级联**删掉它的部署关系
+- 没必要再读 JSON：`dpdeck.json` / `dpdeck.yaml` 只在库为空时**作为种子导入一次**
+- 想给团队共享 / 进 git：**高级页 → 导出 JSON**，生成 `dpdeck.json` 提交即可（`*.db` 已在 `.gitignore` 里）
+- 想直接看表：`sqlite3 dpdeck.db 'select * from targets'`
+
+历史记录仍然独立存放：`~/.dpdeck/state/<工作区>/history.jsonl`（部署日志不塞进配置库）。
+
+<details>
+<summary>配置结构（导出 JSON / 种子文件的形态）</summary>
+
+
 
 ```jsonc
 {
@@ -80,8 +100,9 @@ node test/mcp-test.mjs   # 32 项：MCP 握手 / 工具 / 部署 / 日志 / 用 
     "id": "srv_test01", "name": "test-01", "label": "测试环境-01",
     "transport": "ssh",                    // ssh | local（local = 本机目录，演练用）
     "host": "10.10.1.11", "port": 22, "user": "deploy",
-    "keyPath": "~/.ssh/id_rsa",            // 认证：私钥 / ssh-agent
-    "passwordEnv": "",                     // 或用环境变量名，不写明文
+    "password": "",                        // 登录密码：页面填明文，落库前 AES-256-GCM 加密
+    "keyPath": "~/.ssh/id_rsa",            // 可选；不填密码时用私钥 / ssh-agent
+    "passwordEnv": "",                     // 兼容旧配置：密码环境变量名
     "baseDir": "/data/apps",               // 部署根目录
     "sshOptions": ["ProxyJump=bastion.corp.local"]   // 跳板机等
   }],
@@ -110,10 +131,12 @@ node test/mcp-test.mjs   # 32 项：MCP 握手 / 工具 / 部署 / 日志 / 用 
 }
 ```
 
+</details>
+
 `defaults` 里放公共的构建参数、日志正则、启动脚本名，模块和部署关系只覆盖差异。
 `remoteDir` / 自定义构建命令支持这些占位符：`{baseDir} {env} {module} {branch} {commit} {service} {port}`。
 
-> 老版本的单文件 YAML（`services × envs`）启动时会**自动迁移**成这三张表，原文件保留不动。
+> 老的 `dpdeck.json` / `dpdeck.yaml`（含 v1 的 `services × envs` 结构）在库为空时会被**导入一次**，之后不再读它；原文件保留不动。
 
 ---
 
@@ -185,7 +208,12 @@ claude mcp add dpdeck -- node /绝对路径/dpDeck/mcp/dpdeck-mcp.js
 ## 安全与边界
 
 - 服务默认只监听 `127.0.0.1` 且无鉴权 —— **不要 `--host 0.0.0.0` 暴露到公网**，这是个能登服务器的工具。
-- 密码不进配置文件：用 `keyPath`，或让 `~/.ssh/config` / ssh-agent 处理；必须用密码时填环境变量名（`passwordEnv`）。
+- **密码登录**：服务器配置里直接填账号 + 密码即可。密码用 AES-256-GCM 加密后存进 `dpdeck.db`，密钥在 `~/.dpdeck/secret.key`（0600，不进仓库）；接口只回 `hasPassword: true`，不回明文，导出 JSON 里也是密文。
+  - 密钥也可用 `DPDECK_SECRET_KEY`（32 字节 base64 / 64 位 hex）从外部注入，方便容器部署。
+  - 默认用 `SSH_ASKPASS`（OpenSSH ≥ 8.4 均支持，macOS 自带就够，不需要额外装东西）；老版本 ssh 会自动退回 `sshpass`（`brew install hudochenkov/sshpass/sshpass` / `apt install sshpass`）。
+  - 密码只在 ssh 子进程的环境变量里传递，不出现在命令行参数（`ps` 看不到），也不写日志。
+  - 换机器或删了 `~/.dpdeck/secret.key`，旧密文解不开，重新填一次密码即可。
+- 也可以用私钥（`keyPath`）或 ssh-agent；三者优先级：密码 > 私钥 > agent。密码登录要求目标机 `sshd` 未关闭 `PasswordAuthentication`。
 - 生产环境建议在部署关系的 `script` 上换成需要二次确认的包装脚本，或用 CODEOWNERS 管住 `dpdeck.json`。
 - `git worktree` 目录在 `<repo>/.dpdeck/worktrees/`，已加入 `.gitignore`，可定期 `git worktree prune`。
 
@@ -200,7 +228,8 @@ claude mcp add dpdeck -- node /绝对路径/dpDeck/mcp/dpdeck-mcp.js
 
 ```
 server.js              HTTP 入口（静态资源 + API）
-src/store.js           v2 三张表：CRUD / 解析 / 旧 YAML 迁移
+src/db.js              SQLite 建表/读写（node:sqlite，WAL + 外键级联）
+src/store.js           v2 三张表：CRUD / 解析 / 种子导入
 src/config.js          模块扫描、git 根探测、构建命令生成、产物查找
 src/yaml.js            零依赖 YAML 子集解析（用于迁移旧配置）
 src/git.js             git 信息 + worktree 检出

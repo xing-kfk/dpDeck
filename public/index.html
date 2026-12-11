@@ -187,9 +187,10 @@
       <div class="page-head">
         <div>
           <h1>高级 · 配置文件</h1>
-          <p class="page-sub">底层就是一个 dpdeck.json，页面上的增删改都写在这里；需要批量操作时可以直接改它。</p>
+          <p class="page-sub">数据存在本地 SQLite（dpdeck.db），这里是它的 JSON 视图；改完点保存会整体替换，也可以导出成 JSON 交给 git。</p>
         </div>
         <div class="page-actions">
+          <button class="btn ghost sm" id="btnExportJson">导出 JSON</button>
           <button class="btn ghost sm" id="btnReloadCfg">重新载入</button>
           <button class="btn primary sm" id="btnSaveCfg">保存</button>
         </div>

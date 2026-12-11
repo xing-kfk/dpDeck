@@ -1,5 +1,10 @@
 node_modules/
 .dpdeck/
+
+# 本地数据库（配置共享请用「导出 JSON」）
+*.db
+*.db-wal
+*.db-shm
 demo/workspace/
 demo/hosts/
 demo/dpdeck.demo.json

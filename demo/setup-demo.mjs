@@ -86,6 +86,10 @@ const BUILD_CMD = (broken) =>
 export function setupDemo({ quiet = false } = {}) {
   fs.rmSync(WS, { recursive: true, force: true });
   fs.rmSync(HOSTS, { recursive: true, force: true });
+  // 清掉旧库，保证演示从干净状态开始（首次启动会用 JSON 种子导入）
+  for (const f of ['dpdeck.demo.db', 'dpdeck.demo.db-wal', 'dpdeck.demo.db-shm']) {
+    fs.rmSync(path.join(__dirname, f), { force: true });
+  }
   fs.mkdirSync(WS, { recursive: true });
   fs.mkdirSync(HOSTS, { recursive: true });
 
@@ -141,7 +145,7 @@ export function setupDemo({ quiet = false } = {}) {
       port: 22,
       user: 'deploy',
       keyPath: '',
-      passwordEnv: '',
+      password: '',
       baseDir: './hosts/demo',
       sshOptions: [],
       javaHome: '',
@@ -156,7 +160,7 @@ export function setupDemo({ quiet = false } = {}) {
       port: 22,
       user: 'deploy',
       keyPath: '',
-      passwordEnv: '',
+      password: '',
       baseDir: './hosts/demo2',
       sshOptions: [],
       javaHome: '',

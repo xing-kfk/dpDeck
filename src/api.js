@@ -106,13 +106,26 @@ export function createApi({ config, store, engine }) {
 
       /* ==================== 原始 JSON（高级编辑） ==================== */
       if (root === 'config' && id === 'raw') {
-        if (m === 'GET') return json(res, 200, { text: config.rawJson(), file: config.file }), true;
+        if (m === 'GET') {
+          return json(res, 200, {
+            text: config.rawJson(),
+            file: config.dbFile,
+            dbFile: config.dbFile,
+            seedFile: config.seedFile,
+            storage: 'sqlite',
+          }), true;
+        }
         if (m === 'PUT') {
           const body = await readJson(req);
           if (typeof body.text !== 'string') return json(res, 400, { error: '需要 text 字段' }), true;
           const file = config.saveRawJson(body.text);
           return json(res, 200, { ok: true, file, config: config.view() }), true;
         }
+      }
+      if (root === 'config' && id === 'export' && m === 'POST') {
+        const body = await readJson(req).catch(() => ({}));
+        const file = config.exportJson(body.file);
+        return json(res, 200, { ok: true, file }), true;
       }
       if (root === 'config' && id === 'reload') {
         config.load();
@@ -125,12 +138,12 @@ export function createApi({ config, store, engine }) {
         if (!id && m === 'POST') {
           const body = await readJson(req);
           const srv = config.upsertServer(body);
-          return json(res, 200, { ok: true, server: srv, config: config.view() }), true;
+          return json(res, 200, { ok: true, server: config.publicServer(srv), config: config.view() }), true;
         }
         if (id && m === 'PUT') {
           const body = await readJson(req);
           const srv = config.upsertServer({ ...body, id });
-          return json(res, 200, { ok: true, server: srv, config: config.view() }), true;
+          return json(res, 200, { ok: true, server: config.publicServer(srv), config: config.view() }), true;
         }
         if (id && m === 'DELETE') {
           const r = config.deleteServer(id);
@@ -139,7 +152,7 @@ export function createApi({ config, store, engine }) {
         if (id && m === 'GET' && !action) {
           const srv = config.server(id);
           if (!srv) return json(res, 404, { error: '服务器不存在' }), true;
-          return json(res, 200, { server: srv }), true;
+          return json(res, 200, { server: config.publicServer(srv) }), true;
         }
         if (id && (action === 'probe' || action === 'test')) {
           const srv = config.server(id);

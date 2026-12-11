@@ -1,11 +1,11 @@
 {
   "name": "dpdeck",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "dpDeck · 多模块自动打包部署控制台（Web + MCP）",
   "type": "module",
   "engines": {
-    "node": ">=18.17"
+    "node": ">=22.5.0"
   },
   "bin": {
     "dpdeck": "server.js",

@@ -5,6 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Store } from './src/store.js';
+import { sqliteAvailable, sqliteHint } from './src/db.js';
 import { RunStore } from './src/runs.js';
 import { DeployEngine } from './src/deploy.js';
 import { createApi, VERSION } from './src/api.js';
@@ -106,6 +107,11 @@ async function main() {
     process.exit(0);
   }
 
+  if (!sqliteAvailable()) {
+    console.error(`\n  ✖ ${sqliteHint()}\n`);
+    process.exit(1);
+  }
+
   const cwd = process.cwd();
   const configFile = args.config || process.env.DPDECK_CONFIG || undefined;
   const config = new Store({ file: configFile, baseDir: cwd });
@@ -140,7 +146,7 @@ async function main() {
     console.log(`
   dpDeck ${VERSION}  ·  ${url}
   ────────────────────────────────────────────
-  配置文件   ${config.file || '(未创建，保存后生成 dpdeck.json)'}${config.legacyFile ? `  （已从 ${path.basename(config.legacyFile)} 迁移）` : ''}
+  数据库     ${config.dbFile}${config.legacyFile ? `  （已从 ${path.basename(config.legacyFile)} 导入）` : ''}
   代码根目录 ${config.data.workspace}${fs.existsSync(config.data.workspace) ? '' : '  ⚠ 目录不存在'}
   配置       ${config.data.servers.length} 台服务器 · ${config.data.modules.length} 个模块 · ${config.data.targets.length} 条部署关系
   状态目录   ${stateDir}
@@ -152,6 +158,7 @@ async function main() {
   const shutdown = () => {
     console.log('\n  正在关闭…');
     for (const id of engine.active.keys()) engine.cancel(id);
+    config.close();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500);
   };

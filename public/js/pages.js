@@ -33,7 +33,7 @@ export function renderServersPage() {
   if (!list.length) {
     panel.innerHTML = emptyCta('还没有服务器', '先在这里登记你的部署目标机，后面所有模块都复用这台机器的配置。', [
       '1. 点右上角「新增服务器」',
-      '2. 填 host / 账号 / 私钥',
+      '2. 填 host / 账号 / 密码',
       '3. 部署根目录填 /data/apps',
     ]);
     return;
@@ -52,7 +52,7 @@ export function renderServersPage() {
             <div class="path">${esc(s.name)}</div>
           </td>
           <td class="mono">${esc(s.user)}@${esc(s.host)}:${esc(s.port)}</td>
-          <td>${s.keyPath ? '<span class="badge ok">密钥</span>' : s.passwordEnv ? '<span class="badge warn">密码env</span>' : '<span class="badge">agent</span>'}</td>
+          <td>${s.hasPassword ? '<span class="badge ok">密码·已加密</span>' : s.keyPath ? '<span class="badge ok">密钥</span>' : '<span class="badge">agent</span>'}</td>
           <td class="path" title="${esc(s.baseDirResolved || s.baseDir)}">${esc(shortPath(s.baseDirResolved || s.baseDir))}</td>
           <td><span class="badge">${s.targetsCount} 条</span></td>
           <td><div class="row-actions">
@@ -88,7 +88,7 @@ export function renderServersPage() {
           toast(`${r.label || ''} 在线 · ${r.info.hostname || ''} · ${r.info.java || ''} · ${r.info.disk || ''}`, 'ok');
         } else {
           btn.outerHTML = `<span class="badge err">不可达</span>`;
-          toast(`不可达：${r.error || '连接失败'}`, 'err');
+          toast(`不可达：${r.error || '连接失败'}${r.hint ? ` · ${r.hint}` : ''}`, 'err');
         }
       } catch (err) {
         btn.disabled = false;
@@ -551,9 +551,11 @@ export async function renderAdvancedPage({ force = false } = {}) {
     ed.value = r.text;
     ed.dataset.dirty = '';
     $('#cfgHint').className = 'cfg-hint';
-    $('#cfgHint').textContent = `配置文件 ${r.file} · servers ${S.config?.stats?.servers ?? 0} · modules ${
-      S.config?.stats?.modules ?? 0
-    } · targets ${S.config?.stats?.targets ?? 0}`;
+    $('#cfgHint').textContent = `数据库 ${shortPath(r.dbFile || r.file)}${
+      r.seedFile ? `（种子 ${shortPath(r.seedFile)}）` : ''
+    } · servers ${S.config?.stats?.servers ?? 0} · modules ${S.config?.stats?.modules ?? 0} · targets ${
+      S.config?.stats?.targets ?? 0
+    }`;
   }
 }
 
@@ -576,6 +578,14 @@ export function bindAdvanced() {
       $('#cfgHint').className = 'cfg-hint err';
       $('#cfgHint').textContent = e.message;
       toast(`保存失败：${e.message}`, 'err');
+    }
+  };
+  $('#btnExportJson').onclick = async () => {
+    try {
+      const r = await api('/api/config/export', { method: 'POST', body: {} });
+      toast(`已导出到 ${shortPath(r.file)}`, 'ok');
+    } catch (e) {
+      toast(`导出失败：${e.message}`, 'err');
     }
   };
   $('#btnReloadCfg').onclick = async () => {

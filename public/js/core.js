@@ -352,8 +352,25 @@ export const SERVER_FIELDS = [
   { key: 'port', label: '端口', type: 'number', default: 22 },
   { key: 'user', label: '登录用户', type: 'text', default: 'deploy' },
   { type: 'section', label: '认证' },
-  { key: 'keyPath', label: '私钥路径', type: 'text', placeholder: '~/.ssh/id_rsa', help: '留空则用 ssh-agent / ~/.ssh/config 的认证' },
-  { key: 'passwordEnv', label: '密码环境变量名', type: 'text', placeholder: 'SSH_PASS_TEST01', help: '不写密码明文：填一个环境变量名，部署时从这里读' },
+  {
+    key: 'password',
+    label: '登录密码',
+    type: 'password',
+    full: true,
+    placeholder: '已保存则留空（留空＝不修改）',
+    help: '直接输入账号密码即可登录。密码用 AES-256-GCM 加密后存在本机数据库，接口不回传明文。',
+  },
+  { key: 'keyPath', label: '私钥路径（可选）', type: 'text', placeholder: '~/.ssh/id_rsa', help: '填了密码走密码登录；都不填则用 ssh-agent / ~/.ssh/config' },
+  {
+    key: 'clearPassword',
+    label: '已存密码',
+    type: 'select',
+    options: [
+      { value: '', label: '保留（默认）' },
+      { value: 'true', label: '清除已保存的密码' },
+    ],
+    help: '想改回私钥 / agent 登录时选「清除」',
+  },
   { type: 'section', label: '部署位置' },
   {
     key: 'baseDir',
