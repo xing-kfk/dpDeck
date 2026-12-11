@@ -17,7 +17,9 @@
   - `server.json` 改为按数据目录存放，多实例（7788 / 7789）不再互相覆盖，MCP 能找到对应实例
 - 演示环境 `gen-demo` 产物从 `demo/` 移到 `data/demo/`，`npm run demo` 改用 `--data-dir data/demo`；`demo/` 目录已删除
 - worktree 的默认落点也从「项目同级 `dpdeck-worktrees/`」改为 `<data>/worktrees/`，没显式设置时不会再往项目外建目录
-- 旧位置已清空：`~/.dpdeck/`（secret.key / state / server.json）、项目同级 `dpdeck-worktrees/`，原内容整体搬到 `data/backup/legacy-*`，确认无误后可删
+- 旧位置已彻底清理：`~/.dpdeck/`（secret.key / state / server.json）和项目同级 `dpdeck-worktrees/` 都不再存在，也不会被重新创建；`secret.js` 仍保留读 `~/.dpdeck/secret.key` 的兼容分支，方便别的机器上的旧包
+- 删除 `examples/dpdeck.example.json`（纯文档样例，代码零依赖；页面默认值来自 `src/config.js` 的 `GLOBAL_DEFAULTS`）
+- README 重写精简：合并重复的「数据目录 / 数据存在哪」两节、界面说明改成速查表、worktree 路径等过期描述一并修正
 
 ### 计划中
 
