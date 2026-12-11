@@ -1,17 +1,18 @@
 /**
- * MCP 工具清单（单一来源，Web 端 /api/mcp 与 stdio server 共用）
+ * MCP 工具清单（单一来源：Web 端 /api/mcp 与 stdio server 共用）
+ * v2：围绕 servers / modules / targets 三张表
  */
 export const TOOLS = [
   {
-    name: 'dpdeck_list_profiles',
-    title: '列出部署档位',
+    name: 'dpdeck_list_targets',
+    title: '列出服务器与部署关系',
     description:
-      '列出所有「服务 × 环境」部署档位：模块路径、目标服务器、分支策略、远端目录、启动脚本、日志路径。回答“有哪些服务/部署到哪台机器”时先调用它。',
+      '列出所有服务器、代码模块和「部署关系」（某台服务器上的某个模块：分支/远端目录/启动脚本/端口）。回答“有哪些机器、每台机器上放了哪些模块、用哪个分支”时先调用它。',
     inputSchema: {
       type: 'object',
       properties: {
-        env: { type: 'string', description: '只看某个环境（可选）' },
-        service: { type: 'string', description: '只看某个服务（可选）' },
+        env: { type: 'string', description: '只看某个环境分组（可选）' },
+        server: { type: 'string', description: '只看某台服务器（名称，可选）' },
       },
     },
   },
@@ -19,24 +20,24 @@ export const TOOLS = [
     name: 'dpdeck_deploy',
     title: '打包并部署',
     description:
-      '对指定服务执行完整流水线：检出分支（必要时用独立 worktree，不改动当前工作区）→ Maven 打包 → 上传 → 执行启动脚本 → tail 日志判定启动是否正常（命中成功标志后自动关闭日志流）。可批量并发。默认会等到全部结束后返回每个服务的结果摘要。',
+      '执行完整流水线：检出分支（必要时用独立 worktree，不动当前工作区）→ 打包 → 上传 → 执行启动脚本 → tail 日志判定启动是否正常（命中成功标志后自动关闭日志流）。可用 targetIds 精确指定，也可以用 modules + env 自动匹配部署关系。默认等到全部结束再返回。',
     inputSchema: {
       type: 'object',
       properties: {
-        services: { type: 'array', items: { type: 'string' }, description: '服务名数组，例如 ["user-service"]' },
-        env: { type: 'string', description: '目标环境，例如 test / staging / prod' },
-        branch: { type: 'string', description: '指定分支；不传则用配置里的环境默认分支或当前分支' },
+        targetIds: { type: 'array', items: { type: 'string' }, description: '部署关系 id（推荐，先用 dpdeck_list_targets 查）' },
+        modules: { type: 'array', items: { type: 'string' }, description: '模块名数组，配合 env 自动匹配部署关系' },
+        env: { type: 'string', description: '环境分组，配合 modules 使用' },
+        branch: { type: 'string', description: '临时覆盖分支（不传则用部署关系里配置的分支）' },
         mode: { type: 'string', enum: ['deploy', 'build'], description: 'deploy=打包并部署（默认），build=仅打包' },
         concurrency: { type: 'number', description: '并发数，默认 3' },
-        waitSec: { type: 'number', description: '最多等待多少秒，默认 300；传 0 表示不等待直接返回 runId' },
+        waitSec: { type: 'number', description: '最多等待多少秒，默认 300；传 0 表示提交后立即返回' },
       },
-      required: ['services', 'env'],
     },
   },
   {
     name: 'dpdeck_get_run',
     title: '查询部署状态',
-    description: '按 runId 查询某次部署的当前阶段、各阶段耗时/状态、结果摘要、pid、远端路径与错误信息。',
+    description: '按 runId 查询当前阶段、各阶段耗时/状态、结果摘要、pid、远端路径与错误信息。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -50,7 +51,7 @@ export const TOOLS = [
     name: 'dpdeck_get_logs',
     title: '读取日志',
     description:
-      '读取某次部署的日志（构建日志 + 启动日志 + 看护日志）。可用 phase 过滤：resolve/source/build/artifact/upload/start/watch。回答“启动日志有没有异常”时用它。',
+      '读取某次部署的日志（构建 + 启动 + 看护）。可用 phase 过滤：resolve/source/build/artifact/upload/start/watch。回答“启动日志有没有异常”时用它。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -68,7 +69,7 @@ export const TOOLS = [
   {
     name: 'dpdeck_wait_run',
     title: '等待部署结束',
-    description: '阻塞等待一批 runId 全部结束（成功/失败/超时），返回每个服务的结果摘要。适合在 dpdeck_deploy 传 waitSec=0 之后接着等。',
+    description: '阻塞等待一批 runId 全部结束，返回每个服务的结果摘要。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -87,28 +88,85 @@ export const TOOLS = [
   {
     name: 'dpdeck_probe_server',
     title: '服务器探活',
-    description: '探测目标服务器：连通性、主机名、内核、JDK 版本、磁盘剩余。部署前排查环境问题很有用。',
+    description: '探测目标服务器：连通性、主机名、内核、JDK 版本、磁盘剩余。',
     inputSchema: {
       type: 'object',
-      properties: { name: { type: 'string', description: 'servers 里配置的名字，不传则探测全部' } },
+      properties: { name: { type: 'string', description: '服务器名称，不传则探测全部' } },
     },
   },
   {
     name: 'dpdeck_git',
     title: '仓库与分支信息',
-    description: '返回单仓的当前分支、是否有未提交改动、本地分支列表。部署前确认分支状态时用。',
-    inputSchema: { type: 'object', properties: {} },
-  },
-  {
-    name: 'dpdeck_config',
-    title: '读写配置',
-    description: 'action=get 返回当前 dpdeck.yaml 原文与解析结果；action=set 覆盖写入（会先校验语法）。修改服务/环境/服务器配置时用。',
+    description: '返回某个模块代码仓库的当前分支、是否有未提交改动、分支列表。传 module 名称或本地路径。',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['get', 'set'], description: '默认 get' },
-        text: { type: 'string', description: 'action=set 时的完整配置文本' },
+        module: { type: 'string', description: '模块名（可选，不传用代码根目录）' },
       },
+    },
+  },
+  {
+    name: 'dpdeck_upsert_server',
+    title: '新增/修改服务器',
+    description:
+      '新增或更新一台服务器。不传 id 就是新增。字段：name/host/port/user/keyPath/passwordEnv/baseDir/transport/sshOptions。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '更新时传，新增不传' },
+        name: { type: 'string' },
+        label: { type: 'string' },
+        host: { type: 'string' },
+        port: { type: 'number' },
+        user: { type: 'string' },
+        keyPath: { type: 'string' },
+        passwordEnv: { type: 'string', description: '密码所在的环境变量名（不要填明文密码）' },
+        baseDir: { type: 'string', description: '部署根目录，如 /data/apps' },
+        transport: { type: 'string', enum: ['ssh', 'local'] },
+        sshOptions: { type: 'array', items: { type: 'string' }, description: '如 ["ProxyJump=bastion.corp.local"]' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'dpdeck_upsert_module',
+    title: '新增/修改代码模块',
+    description: '新增或更新一个模块：本地代码路径、构建方式（maven/gradle/custom）、产物 glob。不传 id 就是新增。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string', description: '模块名（唯一）' },
+        label: { type: 'string' },
+        path: { type: 'string', description: '本地代码路径（绝对路径或相对代码根目录）' },
+        repoRoot: { type: 'string', description: 'git 仓库根，留空自动探测' },
+        artifact: { type: 'string', description: '产物 glob，默认 target/*.jar' },
+        build: { type: 'object', description: '{ tool: "maven"|"gradle"|"custom", args: [], command: "" }' },
+        extra: { type: 'array', items: { type: 'string' }, description: '随包上传的文件' },
+      },
+      required: ['name', 'path'],
+    },
+  },
+  {
+    name: 'dpdeck_upsert_target',
+    title: '新增/修改部署关系',
+    description:
+      '把某个模块挂到某台服务器上：分支、远端目录、启动脚本、端口、日志判定。不传 id 就是新增。remoteDir 支持 {baseDir}/{env}/{module} 占位符。serverId/moduleId 可以传 id 也可以传名称。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        serverId: { type: 'string', description: '服务器 id 或名称' },
+        moduleId: { type: 'string', description: '模块 id 或名称' },
+        env: { type: 'string', description: '环境分组，如 test' },
+        branch: { type: 'string', description: '分支，留空/auto = 用仓库当前分支' },
+        remoteDir: { type: 'string', description: '远端目录，如 /data/apps/test/user-service' },
+        script: { type: 'string', description: '启动脚本，默认 ./start.sh' },
+        port: { type: 'number' },
+        log: { type: 'object', description: '{ path, success, failure, timeoutSec, graceSec }' },
+        variables: { type: 'object', description: '注入的环境变量' },
+      },
+      required: ['serverId', 'moduleId'],
     },
   },
 ];

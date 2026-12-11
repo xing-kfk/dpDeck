@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { ConfigStore, findConfigFile } from './src/config.js';
+import { Store } from './src/store.js';
 import { RunStore } from './src/runs.js';
 import { DeployEngine } from './src/deploy.js';
 import { createApi, VERSION } from './src/api.js';
@@ -53,7 +53,8 @@ function serveStatic(req, res, pathname) {
     res.writeHead(200, {
       'content-type': MIME[path.extname(target)] || 'application/octet-stream',
       'content-length': body.length,
-      'cache-control': 'no-cache',
+      // 开发工具场景：宁可每次重取，也不要让浏览器用到旧的前端代码
+      'cache-control': 'no-store, must-revalidate',
     });
     res.end(body);
   } catch {
@@ -106,16 +107,16 @@ async function main() {
   }
 
   const cwd = process.cwd();
-  const configFile = args.config || process.env.DPDECK_CONFIG || findConfigFile(cwd);
-  const config = new ConfigStore({ file: configFile, baseDir: cwd });
+  const configFile = args.config || process.env.DPDECK_CONFIG || undefined;
+  const config = new Store({ file: configFile, baseDir: cwd });
   if (args.workspace) config.data.workspace = args.workspace;
 
-  const stateDir = path.join(os.homedir(), '.dpdeck', 'state', path.basename(config.workspace || cwd) || 'default');
+  const stateDir = path.join(os.homedir(), '.dpdeck', 'state', path.basename(config.data.workspace || cwd) || 'default');
   fs.mkdirSync(stateDir, { recursive: true });
-  const store = new RunStore({ stateDir });
-  const engine = new DeployEngine({ config, store });
+  const runs = new RunStore({ stateDir });
+  const engine = new DeployEngine({ config, store: runs });
 
-  const server = createServer({ config, store, engine });
+  const server = createServer({ config, store: runs, engine });
   const port = Number(args.port || process.env.DPDECK_PORT || 7788);
 
   server.on('error', (e) => {
@@ -131,7 +132,7 @@ async function main() {
     try {
       fs.writeFileSync(
         path.join(os.homedir(), '.dpdeck', 'server.json'),
-        JSON.stringify({ url, port, pid: process.pid, configFile: config.file, workspace: config.workspace, version: VERSION, startedAt: new Date().toISOString() }, null, 2)
+        JSON.stringify({ url, port, pid: process.pid, configFile: config.file, workspace: config.data.workspace, version: VERSION, startedAt: new Date().toISOString() }, null, 2)
       );
     } catch {
       /* ignore */
@@ -139,9 +140,9 @@ async function main() {
     console.log(`
   dpDeck ${VERSION}  ·  ${url}
   ────────────────────────────────────────────
-  配置文件   ${config.file || '(未找到，使用内置模板)'}
-  工作区     ${config.workspace}${fs.existsSync(config.workspace) ? '' : '  ⚠ 目录不存在'}
-  服务数     ${Object.keys(config.services).length}    环境数 ${Object.keys(config.envs).length}
+  配置文件   ${config.file || '(未创建，保存后生成 dpdeck.json)'}${config.legacyFile ? `  （已从 ${path.basename(config.legacyFile)} 迁移）` : ''}
+  代码根目录 ${config.data.workspace}${fs.existsSync(config.data.workspace) ? '' : '  ⚠ 目录不存在'}
+  配置       ${config.data.servers.length} 台服务器 · ${config.data.modules.length} 个模块 · ${config.data.targets.length} 条部署关系
   状态目录   ${stateDir}
   ────────────────────────────────────────────
   MCP:  node mcp/dpdeck-mcp.js   （stdio，可直接配到 Claude Code / Cursor / WorkBuddy）

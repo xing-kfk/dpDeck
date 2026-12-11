@@ -2,6 +2,7 @@ node_modules/
 .dpdeck/
 demo/workspace/
 demo/hosts/
+demo/dpdeck.demo.json
 demo/dpdeck.demo.yaml
 *.log
 .DS_Store

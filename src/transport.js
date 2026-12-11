@@ -10,6 +10,14 @@ import { exec, spawnStream, stripAnsi } from './util.js';
 export class Transport {
   constructor(server) {
     this.server = server;
+    // local 模式：确保工作目录存在，否则子进程会 ENOENT
+    if (server && server.transport === 'local' && server.baseDir) {
+      try {
+        fs.mkdirSync(server.baseDir, { recursive: true });
+      } catch {
+        /* 权限等异常留给后续步骤报错 */
+      }
+    }
   }
 
   sshArgs(remoteCmd) {

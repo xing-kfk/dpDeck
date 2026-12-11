@@ -1,182 +1,159 @@
 # dpDeck · 多模块部署控制台
 
 一个人管一堆后台模块：**改完代码 → 打包 → 传服务器 → 跑启动脚本 → 看日志有没有报错**。
-dpDeck 把这一串变成一个按钮，并且让 AI 也能直接调用。
+dpDeck 把这一串变成页面上勾几个框，并且让 AI 也能直接调用。
 
-- **Web 端**（浏览器打开即用，零依赖、`node server.js` 起一个本地服务）
-- **一份配置管全部**：服务写一次，环境/分支/机器只写差异
+- **Web 端**：`node server.js` 起服务，浏览器打开就能用，零 npm 依赖、无构建步骤
+- **三张表管全部**：服务器 / 模块 / 部署关系，全部在页面上增删改
 - **分支不打架**：要打别的分支的包，用 `git worktree` 单独检出，**不动你正在写的工作区**
-- **日志自动判活**：tail 日志命中启动成功标志 → 再观察 N 秒 → **自动关闭日志流**；命中异常立即判失败并给出报错摘要
-- **MCP 原生**：Claude Code / Cursor / WorkBuddy / Codex 接上就能说「把 user-service 部署到 test，确认启动没问题」
+- **日志自动判活**：tail 日志命中启动成功标志 → 观察 N 秒 → **自动关闭日志流**；命中异常立即判失败
+- **MCP 原生**：Claude Code / Cursor / WorkBuddy / Codex 接上就能说「把 order-service 部署到预发，确认启动没问题」
 
-![dpDeck 控制台：批量部署三个服务，两个成功一个失败，每个都有独立的阶段条和日志流](docs-preview.png)
+![dpDeck 部署控制台](docs-preview.png)
 
 ---
 
-## 为什么是 Web 端，而不是 IDEA 插件
+## 五个必须能配的东西，分别在哪配
 
-| 维度 | IDEA 插件（Alibaba Cloud Toolkit 那类） | dpDeck（Web 端） |
+| 你要配的 | 在哪配 | 说明 |
 |---|---|---|
-| 配置 | 每个模块每次部署配一遍 Run Configuration，几十个模块就是几十份 | 一份 `dpdeck.yaml` 放在仓库里，服务×环境自动成矩阵 |
-| 换分支打包 | 通常要先切工作区分支（打断手头的活） | `git worktree` 独立检出，工作区纹丝不动 |
-| 批量 | 一个个点 | 勾选多个 → 并发部署，各自独立日志流 |
-| 日志判活 | 肉眼看滚动日志 | 正则判定成功/失败 → 自动关流，输出结论 |
-| 给 AI 用 | 插件里的能力 AI 拿不到 | stdio MCP server，任何 AI 客户端可调 |
-| 换机器/团队共享 | 每人重配 | 配置进仓库，谁拉起服务都是同一套 |
+| ① 服务器（3 台以上） | **服务器** 页 | host / 端口 / 账号 / 私钥 / 跳板机 / 部署根目录，可随时增删改 + 一键探活 |
+| ② 每个模块在我本地的代码路径 | **模块** 页 | 本地路径（绝对或相对代码根）、构建方式、产物 glob；能一键扫描仓库自动导入 |
+| ③ 这台服务器上有哪些模块、各用哪个分支 | **部署关系** 页 | 一条记录 = 服务器 × 模块，带分支。同一模块可以挂到多台机器、不同分支 |
+| ④ 部署到服务器的哪个目录 | **部署关系** 页 | 远端目录，支持 `{baseDir}/{env}/{module}` 模板 |
+| ⑤ 发送后执行哪个脚本 | **部署关系** 页 | 启动脚本、脚本参数、服务端口、注入的环境变量 |
 
-Web 端唯一的额外成本是「服务要跑在一个能访问仓库和机器的环境」——对负责部署的人来说，这台机器就是你自己的开发机。
+一句话：**服务器配一次，模块配一次，剩下的组合都在部署关系里**。不用为「每个模块每个环境」重复写配置。
 
 ---
 
 ## 快速开始
 
 ```bash
-# 1. 启动（零 npm 依赖，Node 18.17+ 即可）
+# 1. 启动（Node 18.17+，无需 npm install）
 node server.js --port 7788
 #   →  http://127.0.0.1:7788
 
-# 2. 在没有真实服务器的情况下先跑一遍完整体验（本地 transport 模拟远端）
+# 2. 想先空手摸一遍：生成离线演示环境（本地目录当服务器，不需要真 SSH）
 node demo/setup-demo.mjs
-node server.js --config demo/dpdeck.demo.yaml --port 7789
+node server.js --config demo/dpdeck.demo.json --port 7789
 
-# 3. 自测（29 项流水线断言 + 24 项 MCP 断言，全部离线）
-node test/e2e.mjs
-node test/mcp-test.mjs
+# 3. 自测（完全离线）
+node test/e2e.mjs        # 44 项：部署链路 + 启动失败识别 + worktree 切分支 + 三张表 CRUD
+node test/mcp-test.mjs   # 32 项：MCP 握手 / 工具 / 部署 / 日志 / 用 AI 改配置
 ```
 
-第一次打开会看到空配置，三种落地方式：
+第一次打开是空的，按这个顺序点（三分钟能配完）：
 
-1. **配置页 → 扫描模块**：自动扫出仓库里所有 Maven/Gradle 可部署模块，点一下生成 `services` 片段；
-2. 直接照 `examples/dpdeck.yaml` 改；
-3. 让 AI 用 `dpdeck_config` 工具帮你写（见后文）。
+```
+服务器页 → ＋新增服务器（填 host、账号、私钥、部署根目录 /data/apps）
+模块页   → 扫描代码目录 → 勾选导入（自动识别 Maven/Gradle 模块和本地路径）
+部署关系 → 批量添加 → 选服务器 + 多选模块 → 填环境（test）和分支（develop）
+部署页   → 勾选 → 开始部署
+```
 
 ---
 
-## 配置：一个服务写一次
+## 界面
 
-`dpdeck.yaml`（放仓库根目录，跟着代码走）：
+- **部署**：按服务器分组的模块列表，行内可直接切分支（改完立即存进部署关系）；勾选多条 → 并发部署；每条任务一张卡片：7 段阶段条 + 独立日志流 + 结果摘要（远端路径、pid、耗时）
+- **服务器**：表格维护多台机器，探活能看到主机名、内核、JDK、磁盘
+- **模块**：表格维护模块与本地路径，路径不存在/不是 git 仓库会有红黄角标
+- **部署关系**：按服务器分组展示「这台机器上有哪些模块」，编辑远端目录、脚本、端口、日志正则
+- **历史**：每次部署落盘在 `~/.dpdeck/state/<repo>/history.jsonl`
+- **高级**：直接编辑底层 `dpdeck.json`（页面上所有操作都会写回它）
 
-```yaml
-version: 1
-workspace: ~/code/backend          # 你的单仓根目录
+刷新页面会恢复最近 30 分钟的任务卡片和日志，不会丢现场。
 
-defaults:
-  build:  { tool: maven, args: ["-DskipTests"] }
-  deploy: { script: ./bin/start.sh, artifact: target/*.jar, keepReleases: 5 }
-  log:
-    path: logs/app.log
-    success: "Started .* in [0-9.]+ seconds"
-    failure: "APPLICATION FAILED TO START|Address already in use"
-    timeoutSec: 180
-    graceSec: 10                   # 命中成功后继续观察，防「起来又崩」
+---
 
-servers:
-  test-01: { host: 10.10.1.11, user: deploy, key: ~/.ssh/id_rsa, baseDir: /data/apps }
-  prod-01: { host: 172.20.0.11, user: deploy, baseDir: /opt/apps,
-             sshOptions: ["ProxyJump=bastion.corp.local"] }
+## 数据结构（就是页面上的三张表）
 
-envs:
-  test: { label: 测试环境, branch: develop,      servers: [test-01] }
-  pre:  { label: 预发环境, branch: release/1.2,  servers: [pre-01] }
-  prod: { label: 生产环境, branch: main,         servers: [prod-01] }
+配置文件 `dpdeck.json`（放仓库根目录，跟着代码走）：
 
-services:
-  user-service:
-    label: 用户服务
-    module: user/user-service       # Maven 模块相对路径
-    extra: [start.sh]               # 一起上传到远端目录的文件
-    envs:
-      test: { port: 8081 }
-      prod: { port: 8081, keepReleases: 10 }
+```jsonc
+{
+  "version": 2,
+  "workspace": "~/code/backend",          // 代码根目录（模块可用绝对路径覆盖）
+
+  "servers": [{
+    "id": "srv_test01", "name": "test-01", "label": "测试环境-01",
+    "transport": "ssh",                    // ssh | local（local = 本机目录，演练用）
+    "host": "10.10.1.11", "port": 22, "user": "deploy",
+    "keyPath": "~/.ssh/id_rsa",            // 认证：私钥 / ssh-agent
+    "passwordEnv": "",                     // 或用环境变量名，不写明文
+    "baseDir": "/data/apps",               // 部署根目录
+    "sshOptions": ["ProxyJump=bastion.corp.local"]   // 跳板机等
+  }],
+
+  "modules": [{
+    "id": "mod_user", "name": "user-service", "label": "用户服务",
+    "path": "user/user-service",           // 本地代码路径（相对 workspace 或绝对）
+    "repoRoot": "",                        // 留空自动向上找 .git
+    "build": { "tool": "maven", "args": ["-DskipTests"], "command": "" },
+    "artifact": "target/*.jar",
+    "extra": ["start.sh"],                 // 随包上传的文件
+    "log": {}                              // 该模块的默认日志判定（可被部署关系覆盖）
+  }],
+
+  "targets": [{                            // 部署关系 = 服务器 × 模块
+    "id": "tgt_user_test",
+    "serverId": "srv_test01", "moduleId": "mod_user",
+    "env": "test",                         // 环境分组（用于过滤和默认目录）
+    "branch": "develop",                   // 留空/auto = 用仓库当前分支
+    "remoteDir": "{baseDir}/{env}/{module}",
+    "script": "./start.sh", "scriptArgs": "",
+    "port": 8081,
+    "variables": { "SPRING_PROFILES_ACTIVE": "test" },
+    "log": { "timeoutSec": 180, "graceSec": 10 }
+  }]
+}
 ```
 
-**关键点**：`services.<name>.envs.<env>` 只写差异字段，其余自动继承 `defaults` 和 service 级配置。
-新增一个后台模块 = 加 8 行；新增一个环境 = 加 1 行；新增一台机器 = 加 1 行。这就是「不用配很多次」。
+`defaults` 里放公共的构建参数、日志正则、启动脚本名，模块和部署关系只覆盖差异。
+`remoteDir` / 自定义构建命令支持这些占位符：`{baseDir} {env} {module} {branch} {commit} {service} {port}`。
 
-### 字段速查
-
-| 位置 | 字段 | 说明 |
-|---|---|---|
-| 顶层 | `workspace` | 单仓根目录，支持 `~`、相对路径、`${ENV}` |
-| `defaults.build` | `tool` | `maven` / `gradle` / `custom` |
-| | `args` | 追加参数，如 `["-Pprod","-DskipTests"]` |
-| | `command` | 完全自定义命令，支持 `{module} {service} {env} {branch} {commit} {port}` |
-| | `cwd` | 构建目录（默认仓库根；`-pl` 需要根目录） |
-| `defaults.deploy` | `script` | 远端启动命令（相对 `remoteDir`） |
-| | `extra` | 需要随包上传的文件（模块目录或仓库根下） |
-| | `artifact` | 产物 glob，默认 `target/*.jar` |
-| | `keepReleases` | 覆盖旧包时保留几个备份 |
-| | `layout` | `fixed`（固定 jar 路径，兼容老脚本）/ `timestamped`（releases/时间戳/） |
-| | `remoteDir` | 远端目录，默认 `{baseDir}/{env}/{service}` |
-| `defaults.log` | `path` | 日志路径（相对 `remoteDir` 或绝对路径） |
-| | `success` / `failure` | 启动判定正则（**大小写不敏感**） |
-| | `timeoutSec` | 最长看护时间 |
-| | `graceSec` | 命中成功后继续观察多久才关流 |
-| | `tailLines` | 从日志尾部回溯多少行 |
-| `servers` | `transport` | `ssh`（默认）/ `local`（本机目录，用于 Demo 或本机同机部署） |
-| | `key` / `password` / `sshOptions` | 密钥路径 / 密码 / 任意 `ssh -o` 参数（跳板机、端口转发都走这里） |
-| `envs` | `branch` | 环境默认分支；`auto` = 用工作区当前分支 |
-| | `variables` | 注入到构建与启动的环境变量（如 `SPRING_PROFILES_ACTIVE`、`JAVA_OPTS`） |
-| `services` | `module` | Maven 模块路径（`-pl` 用） |
-| | `port` | 传给启动脚本的 `DPDECK_PORT` |
-
-启动脚本会拿到这些环境变量：
-
-```
-DPDECK_SERVICE  DPDECK_ENV  DPDECK_BRANCH  DPDECK_COMMIT
-DPDECK_JAR      DPDECK_ARTIFACT  DPDECK_REMOTE_DIR  DPDECK_PORT
-+ envs.<env>.variables 里的全部变量
-```
+> 老版本的单文件 YAML（`services × envs`）启动时会**自动迁移**成这三张表，原文件保留不动。
 
 ---
 
 ## 部署一次，到底发生了什么
 
 ```
-解析配置 → 检出分支 → Maven 打包 → 校验产物 → 上传 → 启动 → 日志看护 → 完成
+解析配置 → 检出分支 → 打包 → 校验产物 → 上传 → 启动 → 日志看护 → 完成
 ```
 
-1. **解析配置**：`service × env` 合并成一份最终配置，顺手 ping 一下目标机（失败立刻报错，不会走到一半才炸）。
-2. **检出分支**：目标分支 == 当前分支 → 直接用工作区；否则 `git worktree add .dpdeck/worktrees/<branch>`，**独立目录检出，不切你的分支、不 stash、不动工作区**。
-3. **打包**：`mvn -B -ntp -pl <module> -am -DskipTests package`（无父 pom 时自动换 `-f <module>/pom.xml`）。
-4. **校验产物**：按 glob 找最新 jar，排除 `*.sources.jar`。
-5. **上传**：走系统 `ssh`（天然支持 `~/.ssh/config`、跳板机、密钥），流式上传 + 字节数校验，先备份旧包再原子替换。
-6. **启动**：远端 `nohup setsid bash -lc ./start.sh`，`setsid` 保证进程脱离 SSH 会话；脚本写 `logs/app.pid` 的话会读回来当 pid。
-7. **日志看护**：`tail -F` 跟踪日志 → 命中 `failure` 立即失败 / 命中 `success` 后观察 `graceSec` 秒 → **关闭日志流**，写结论。进程若在命中前退出，5s 一次的存活探测会提前判死并抓 60 行日志回来。
+1. **解析**：把 服务器 + 模块 + 部署关系 合成最终配置，生成构建命令（`mvn -B -ntp -pl <module> -am -DskipTests package`），顺手 ping 目标机，失败立刻停。
+2. **检出分支**：目标分支 == 仓库当前分支 → 直接用；否则 `git worktree add .dpdeck/worktrees/<branch>`，**独立目录检出，不切你的分支、不 stash**。模块不在 git 仓库里也能跑（跳过检出并提示）。
+3. **打包**：Maven 用 `-pl <module> -am` 精确构建；模块目录独立时自动换 `-f <module>/pom.xml`；Gradle 用 `:module:bootJar`；也可写自定义命令。
+4. **校验产物**：按 glob 找最新 jar（排除 `*.sources.jar`）。
+5. **上传**：走系统 `ssh`（天然支持 `~/.ssh/config`、跳板机、密钥），流式上传 + 字节数校验，覆盖前先备份到 `.backup/`。
+6. **启动**：远端 `nohup setsid bash -lc ./start.sh`，注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR` + 你配置的变量；启动脚本写了 `logs/app.pid` 会读回来当 pid。
+7. **日志看护**：`tail -F` 跟踪日志 → 命中 `failure` 立即失败 / 命中 `success` 后观察 `graceSec` → **关闭日志流**并写结论；进程在命中前退出会被 5s 存活探测抓出来，并回捞 60 行日志。
 
-失败时会把关键结论放进 `run.error` / `run.result.summary`，AI 拿到的是「为什么失败」，不是一堆原始日志。
-
----
-
-## 界面
-
-- **左侧**：环境切换 + 服务列表（模块、目标机、端口、上次结果），勾选即可多选
-- **部署条**：分支下拉（`auto` = 环境默认/当前分支，也可临时指定）· 部署模式（打包并部署 / 仅打包）· 并发数
-- **运行卡片**：7 段阶段条实时推进、独立日志控制台（自动滚动 / 只看异常 / 取消）、结果摘要（产物路径、pid、耗时）
-- **批次摘要**：`n/m 成功`、总耗时、一键关闭全部日志流
-- **历史 / 服务器 / 配置 / AI-MCP**：历史落盘在 `~/.dpdeck/state/<repo>/history.jsonl`，服务器页可一键探活（主机名、内核、JDK、磁盘），配置页可直接改 YAML 保存（带语法校验）并扫描模块。
-
-刷新页面会恢复最近 30 分钟的任务卡片和日志，不会丢现场。
+失败时 `run.error` 里是「为什么失败」的一句话结论，AI 拿到的就是这个。
 
 ---
 
 ## 让 AI 帮你部署（MCP）
 
-dpDeck 自带零依赖 stdio MCP server，暴露 9 个工具：
+自带零依赖 stdio MCP server，11 个工具：
 
 | 工具 | 用途 |
 |---|---|
-| `dpdeck_list_profiles` | 列出所有「服务×环境」：模块、机器、分支、目录 |
-| `dpdeck_deploy` | 打包并部署（可批量、可指定分支），内部完成全流程并等结果 |
-| `dpdeck_get_run` | 查阶段/耗时/摘要/pid |
-| `dpdeck_get_logs` | 读日志，支持按阶段过滤 |
+| `dpdeck_list_targets` | 列出服务器 / 模块 / 部署关系 |
+| `dpdeck_deploy` | 部署（传 `targetIds`，或 `modules` + `env` 自动匹配） |
+| `dpdeck_get_run` | 查阶段 / 耗时 / 摘要 / pid |
+| `dpdeck_get_logs` | 读日志，可按阶段过滤 |
 | `dpdeck_wait_run` | 等一批任务结束 |
 | `dpdeck_cancel_run` | 取消进行中的部署 |
 | `dpdeck_probe_server` | 服务器探活 |
-| `dpdeck_git` | 当前分支 / 分支列表 / 是否有未提交改动 |
-| `dpdeck_config` | 读写 `dpdeck.yaml` |
+| `dpdeck_git` | 某模块仓库的分支 / 是否有未提交改动 |
+| `dpdeck_upsert_server` | 新增/修改服务器 |
+| `dpdeck_upsert_module` | 新增/修改模块 |
+| `dpdeck_upsert_target` | 新增/修改部署关系（可用名称引用服务器和模块） |
 
-接入（Claude Code / Cursor / WorkBuddy / Codex 通用，都是 stdio）：
+接入（Claude Code / Cursor / WorkBuddy / Codex 都是 stdio）：
 
 ```json
 {
@@ -190,52 +167,51 @@ dpDeck 自带零依赖 stdio MCP server，暴露 9 个工具：
 }
 ```
 
-Claude Code 也可以：
-
 ```bash
 claude mcp add dpdeck -- node /绝对路径/dpDeck/mcp/dpdeck-mcp.js
 ```
 
-**后端没起也不用手动开**：MCP server 会读 `~/.dpdeck/server.json` 找正在跑的服务，找不到就自己拉一个（日志在 `~/.dpdeck/mcp-spawn.log`），最多等 20 秒。
+后端没起也不用手动开：MCP server 会读 `~/.dpdeck/server.json` 找正在跑的服务，找不到就自己拉一个（日志在 `~/.dpdeck/mcp-spawn.log`）。
 
-然后就能这么说：
+然后可以这么说：
 
-> - 「看下现在有哪些服务，分别部署到哪台机器」
+> - 「看下现在有哪些服务器，每台机器上放了哪些模块」
 > - 「把 order-service 用 release/1.2 部署到预发，启动成功了再告诉我」
 > - 「user-service 的 watch 阶段日志贴给我，有异常吗」
-> - 「这三个模块批量部到测试环境，失败的把报错摘要列出来」
+> - 「给 prod-01 加一条 gateway 的部署关系，用 main 分支，放到 /opt/apps/gateway」
 
 ---
 
 ## 安全与边界
 
-- 服务默认只监听 `127.0.0.1`，没有鉴权 —— **不要 `--host 0.0.0.0` 暴露到公网**，这是个能登服务器的工具。
-- 密码不进配置文件：用 `key`（推荐）或让 `~/.ssh/config` / ssh-agent 处理；真要写密码，用 `${SSH_PASS}` 引用环境变量。
-- 生产环境建议在 `envs.prod` 上给 `script` 换成需要二次确认的包装脚本，或把 `prod` 的部署权限限定到特定人员（配置文件进仓库后可用 CODEOWNERS 控制）。
-- `git worktree` 目录在 `<repo>/.dpdeck/worktrees/`，建议加进 `.gitignore`，并定期 `git worktree prune`。
+- 服务默认只监听 `127.0.0.1` 且无鉴权 —— **不要 `--host 0.0.0.0` 暴露到公网**，这是个能登服务器的工具。
+- 密码不进配置文件：用 `keyPath`，或让 `~/.ssh/config` / ssh-agent 处理；必须用密码时填环境变量名（`passwordEnv`）。
+- 生产环境建议在部署关系的 `script` 上换成需要二次确认的包装脚本，或用 CODEOWNERS 管住 `dpdeck.json`。
+- `git worktree` 目录在 `<repo>/.dpdeck/worktrees/`，已加入 `.gitignore`，可定期 `git worktree prune`。
 
 ## 已知限制
 
-- 构建在**本机**跑，需要本机能 `mvn`（或 `gradle`）、能 `ssh`、有仓库代码。
-- 上传走 `cat > file` 管道而不是 SFTP：兼容性最好，但没有断点续传；超大包（>1G）建议改用制品库。
-- 一次部署只看一个日志文件；多实例（同一服务多机）目前是「每台机器各自一个 run」。
-- Windows 需要 Git Bash / WSL 提供 `bash`/`ssh`（服务器端逻辑全在远端，不受影响）。
+- 构建在**本机**跑，需要本机能 `mvn`/`gradle`、能 `ssh`、有仓库代码。
+- 上传走 `cat > file` 管道而非 SFTP：兼容性最好，但没有断点续传；超大包（>1G）建议走制品库。
+- 一次部署对应一个日志文件；同一模块多机部署 = 多条部署关系，各自独立 run。
+- Windows 需要 Git Bash / WSL 提供 `bash`/`ssh`（远端逻辑都在服务器侧，不受影响）。
 
 ## 目录结构
 
 ```
-server.js              HTTP 服务入口（静态资源 + API）
-src/config.js          配置解析 / 档位矩阵 / 模块扫描
-src/yaml.js            零依赖 YAML 子集解析
+server.js              HTTP 入口（静态资源 + API）
+src/store.js           v2 三张表：CRUD / 解析 / 旧 YAML 迁移
+src/config.js          模块扫描、git 根探测、构建命令生成、产物查找
+src/yaml.js            零依赖 YAML 子集解析（用于迁移旧配置）
 src/git.js             git 信息 + worktree 检出
-src/transport.js       ssh / local 传输：上传、启动、tail、探活
+src/transport.js       ssh / local：上传、启动、tail、探活
 src/deploy.js          7 阶段流水线 + 日志看护状态机
 src/runs.js            运行状态、日志缓冲、SSE 订阅、历史落盘
-src/api.js              REST + SSE
-public/                前端（原生 ESM，无构建步骤）
+src/api.js             REST + SSE
+public/js/             core（表单引擎）/ state / deploy / pages / app
 mcp/dpdeck-mcp.js      MCP stdio server
-mcp/tools.js           工具定义（Web 与 MCP 共用一份）
+mcp/tools.js           工具定义（Web 与 MCP 共用）
 demo/                  离线演示环境生成器
 test/                  e2e + MCP 自测
-examples/dpdeck.yaml   真实场景配置示例
+examples/              真实场景配置示例（dpdeck.example.json）
 ```

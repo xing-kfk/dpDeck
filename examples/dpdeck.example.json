@@ -1,0 +1,180 @@
+{
+  "version": 2,
+  "workspace": "~/code/backend",
+  "defaults": {
+    "build": { "tool": "maven", "args": ["-DskipTests", "-Dmaven.javadoc.skip=true"], "command": "" },
+    "artifact": "target/*.jar",
+    "extra": ["start.sh"],
+    "script": "./start.sh",
+    "keepReleases": 5,
+    "layout": "fixed",
+    "log": {
+      "path": "logs/app.log",
+      "success": "Started .* in [0-9.]+ seconds|JVM running for|Application is now running",
+      "failure": "APPLICATION FAILED TO START|BindException|Address already in use|OutOfMemoryError",
+      "timeoutSec": 180,
+      "graceSec": 10,
+      "tailLines": 300
+    }
+  },
+  "servers": [
+    {
+      "id": "srv_test01",
+      "name": "test-01",
+      "label": "测试环境-01",
+      "transport": "ssh",
+      "host": "10.10.1.11",
+      "port": 22,
+      "user": "deploy",
+      "keyPath": "~/.ssh/id_rsa",
+      "passwordEnv": "",
+      "baseDir": "/data/apps",
+      "sshOptions": [],
+      "note": ""
+    },
+    {
+      "id": "srv_test02",
+      "name": "test-02",
+      "label": "测试环境-02",
+      "transport": "ssh",
+      "host": "10.10.1.12",
+      "port": 22,
+      "user": "deploy",
+      "keyPath": "~/.ssh/id_ed25519",
+      "passwordEnv": "",
+      "baseDir": "/data/apps",
+      "sshOptions": [],
+      "note": ""
+    },
+    {
+      "id": "srv_prod01",
+      "name": "prod-01",
+      "label": "生产-01（经跳板机）",
+      "transport": "ssh",
+      "host": "172.20.0.11",
+      "port": 22,
+      "user": "deploy",
+      "keyPath": "~/.ssh/id_rsa",
+      "passwordEnv": "",
+      "baseDir": "/opt/apps",
+      "sshOptions": ["ProxyJump=bastion.corp.local"],
+      "note": ""
+    }
+  ],
+  "modules": [
+    {
+      "id": "mod_user",
+      "name": "user-service",
+      "label": "用户服务",
+      "path": "user/user-service",
+      "repoRoot": "",
+      "build": { "tool": "maven", "args": ["-DskipTests"], "command": "" },
+      "artifact": "target/*.jar",
+      "extra": ["start.sh"],
+      "log": {},
+      "note": ""
+    },
+    {
+      "id": "mod_order",
+      "name": "order-service",
+      "label": "订单服务",
+      "path": "order/order-service",
+      "repoRoot": "",
+      "build": { "tool": "maven", "args": ["-DskipTests", "-Pspring-boot-repackage"], "command": "" },
+      "artifact": "target/*.jar",
+      "extra": ["start.sh"],
+      "log": {},
+      "note": ""
+    },
+    {
+      "id": "mod_gateway",
+      "name": "gateway",
+      "label": "网关",
+      "path": "gateway",
+      "repoRoot": "",
+      "build": {
+        "tool": "custom",
+        "args": [],
+        "command": "mvn -B -pl {module} -am clean package -DskipTests -P{env} && echo built-on-{branch}"
+      },
+      "artifact": "target/*.jar",
+      "extra": ["start.sh", "conf/application.yml"],
+      "log": {},
+      "note": "需要先跑代码生成，所以用自定义命令"
+    }
+  ],
+  "targets": [
+    {
+      "id": "tgt_user_test",
+      "serverId": "srv_test01",
+      "moduleId": "mod_user",
+      "env": "test",
+      "branch": "develop",
+      "remoteDir": "{baseDir}/{env}/{module}",
+      "script": "./start.sh",
+      "scriptArgs": "",
+      "port": 8081,
+      "artifact": "",
+      "keepReleases": null,
+      "layout": "",
+      "variables": { "SPRING_PROFILES_ACTIVE": "test", "JAVA_OPTS": "-Xms512m -Xmx1g" },
+      "extra": [],
+      "log": {},
+      "note": ""
+    },
+    {
+      "id": "tgt_user_pre",
+      "serverId": "srv_test02",
+      "moduleId": "mod_user",
+      "env": "pre",
+      "branch": "release/1.2",
+      "remoteDir": "{baseDir}/{env}/{module}",
+      "script": "./start.sh",
+      "scriptArgs": "",
+      "port": 8081,
+      "artifact": "",
+      "keepReleases": null,
+      "layout": "",
+      "variables": { "SPRING_PROFILES_ACTIVE": "pre" },
+      "extra": [],
+      "log": {},
+      "note": ""
+    },
+    {
+      "id": "tgt_order_test",
+      "serverId": "srv_test02",
+      "moduleId": "mod_order",
+      "env": "test",
+      "branch": "develop",
+      "remoteDir": "{baseDir}/{env}/{module}",
+      "script": "./start.sh",
+      "scriptArgs": "",
+      "port": 8082,
+      "artifact": "",
+      "keepReleases": null,
+      "layout": "",
+      "variables": { "SPRING_PROFILES_ACTIVE": "test" },
+      "extra": [],
+      "log": {},
+      "note": ""
+    },
+    {
+      "id": "tgt_gateway_prod",
+      "serverId": "srv_prod01",
+      "moduleId": "mod_gateway",
+      "env": "prod",
+      "branch": "main",
+      "remoteDir": "/opt/apps/gateway",
+      "script": "./start.sh",
+      "scriptArgs": "--spring.profiles.active=prod",
+      "port": 8080,
+      "artifact": "",
+      "keepReleases": 10,
+      "layout": "",
+      "variables": { "SPRING_PROFILES_ACTIVE": "prod", "JAVA_OPTS": "-Xms2g -Xmx2g -XX:+UseG1GC" },
+      "extra": [],
+      "log": { "timeoutSec": 240, "graceSec": 15 },
+      "note": ""
+    }
+  ]
+}

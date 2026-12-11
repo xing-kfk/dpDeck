@@ -1,7 +1,6 @@
 /**
- * MCP 通道自测：模拟 AI 客户端的真实调用顺序
- * initialize → tools/list → list_profiles → deploy(等待) → get_logs
- * 顺带验证 SSE 日志流能否推送事件。
+ * MCP 通道自测（v2）：模拟 AI 客户端的真实调用顺序
+ * initialize → tools/list → list_targets → git → probe → upsert_* → deploy(等待) → get_logs
  */
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -25,7 +24,6 @@ const ok = (name, cond, detail) => {
     out.push(`  ✖ ${name}${detail ? `\n      → ${String(detail).slice(0, 600)}` : ''}`);
   }
 };
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function waitHealth(deadline = 15000) {
@@ -42,7 +40,6 @@ async function waitHealth(deadline = 15000) {
   return false;
 }
 
-/** 极简 MCP 客户端：按行写 JSON-RPC，按行读回包 */
 function mcpClient() {
   const child = spawn(process.execPath, [path.join(ROOT, 'mcp', 'dpdeck-mcp.js')], {
     cwd: ROOT,
@@ -73,7 +70,7 @@ function mcpClient() {
   });
   let seq = 1;
   const req = (method, params) =>
-    new Promise((resolve, reject) => {
+    new Promise((resolve) => {
       const id = seq++;
       pending.set(id, resolve);
       child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
@@ -83,15 +80,18 @@ function mcpClient() {
           resolve({ error: { message: 'timeout' } });
         }
       }, 180000);
-      child.on('exit', () => reject(new Error('mcp exited')));
     });
   const notify = (method, params) => child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`);
-  return { child, req, notify };
+  const call = async (name, args = {}) => {
+    const r = await req('tools/call', { name, arguments: args });
+    return { text: r.result?.content?.[0]?.text || '', isError: r.result?.isError, raw: r };
+  };
+  return { child, req, notify, call };
 }
 
 async function main() {
   setupDemo({ quiet: true });
-  const server = spawn(process.execPath, ['server.js', '--config', 'demo/dpdeck.demo.yaml', '--port', String(PORT)], {
+  const server = spawn(process.execPath, ['server.js', '--config', 'demo/dpdeck.demo.json', '--port', String(PORT)], {
     cwd: ROOT,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -103,87 +103,110 @@ async function main() {
   const mcpErr = [];
   client.child.stderr.setEncoding('utf8');
   client.child.stderr.on('data', (d) => mcpErr.push(d));
+  const pids = [];
 
-  const spawnedPids = [];
   try {
     ok('后端服务可访问', await waitHealth(), slog.slice(-400));
 
-    // 1. 握手
     const init = await client.req('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
       clientInfo: { name: 'e2e-test', version: '0' },
     });
-    ok('initialize 返回协议版本', init.result?.protocolVersion === '2024-11-05', JSON.stringify(init).slice(0, 300));
-    ok('initialize 声明 tools 能力', !!init.result?.capabilities?.tools, JSON.stringify(init.result?.capabilities));
+    ok('initialize 返回协议版本', init.result?.protocolVersion === '2024-11-05', JSON.stringify(init).slice(0, 200));
+    ok('initialize 声明 tools 能力', !!init.result?.capabilities?.tools);
     client.notify('notifications/initialized');
 
-    // 2. 工具清单
     const list = await client.req('tools/list', {});
     const names = (list.result?.tools || []).map((t) => t.name);
-    ok('tools/list 返回 9 个工具', names.length === 9, names.join(','));
-    for (const must of ['dpdeck_deploy', 'dpdeck_get_logs', 'dpdeck_wait_run', 'dpdeck_list_profiles']) {
+    ok('tools/list 返回 11 个工具', names.length === 11, names.join(','));
+    for (const must of ['dpdeck_list_targets', 'dpdeck_deploy', 'dpdeck_upsert_target', 'dpdeck_probe_server']) {
       ok(`包含工具 ${must}`, names.includes(must));
     }
-    ok('每个工具都有 inputSchema', (list.result?.tools || []).every((t) => t.inputSchema?.type === 'object'));
 
-    // 3. 列档位
-    const profiles = await client.req('tools/call', { name: 'dpdeck_list_profiles', arguments: {} });
-    const pText = profiles.result?.content?.[0]?.text || '';
-    ok('list_profiles 输出了服务矩阵', /user-service \[test\]/.test(pText), pText.slice(0, 400));
-    ok('list_profiles 输出了分支信息', /分支=auto|分支=release/.test(pText), pText.slice(0, 400));
-    ok('list_profiles 返回结构化数据', !!profiles.result?.structuredContent?.services);
+    // 1. 列配置
+    const cfgText = await client.call('dpdeck_list_targets', {});
+    ok('list_targets 列出服务器', /服务器 \(2\)/.test(cfgText.text), cfgText.text.slice(0, 300));
+    ok('list_targets 列出模块', /模块 \(3\)/.test(cfgText.text));
+    ok('list_targets 列出部署关系', /部署关系 \(4\/4\)/.test(cfgText.text), cfgText.text.slice(-300));
+    ok('list_targets 带结构化数据', !!cfgText.raw.result?.structuredContent?.targets);
+    const sc = cfgText.raw.result?.structuredContent?.targets || [];
+    ok(
+      '结构化数据里能取到 user-service/test',
+      sc.some((t) => t.moduleKey === 'user-service' && t.env === 'test'),
+      JSON.stringify(sc.map((t) => `${t.moduleKey}:${t.env}`))
+    );
 
-    // 4. git
-    const git = await client.req('tools/call', { name: 'dpdeck_git', arguments: {} });
-    ok('git 工具返回当前分支', /当前分支: develop/.test(git.result?.content?.[0]?.text || ''), git.result?.content?.[0]?.text);
+    // 2. git
+    const git = await client.call('dpdeck_git', { module: 'user-service' });
+    ok('git 工具返回当前分支', /当前分支: develop/.test(git.text), git.text);
+    ok('git 工具列出分支', /release\/1\.2/.test(git.text), git.text);
 
-    // 5. 真正部署（AI 最核心的调用）
-    console.log('  ▸ MCP: dpdeck_deploy user-service → test（等待结果）\n');
-    const dep = await client.req('tools/call', {
-      name: 'dpdeck_deploy',
-      arguments: { services: ['user-service'], env: 'test', waitSec: 120 },
+    // 3. 探活
+    const probe = await client.call('dpdeck_probe_server', { name: 'demo-01' });
+    ok('probe_server 返回在线', /在线/.test(probe.text), probe.text);
+
+    // 4. 用模块名 + 环境部署
+    console.log('  ▸ MCP: dpdeck_deploy modules=[user-service] env=test\n');
+    const dep = await client.call('dpdeck_deploy', { modules: ['user-service'], env: 'test', waitSec: 120 });
+    ok('deploy 未报错', dep.isError === false, dep.text.slice(0, 400));
+    ok('deploy 结果成功', /\[成功\]/.test(dep.text), dep.text.slice(0, 400));
+    const runId = dep.raw.result?.structuredContent?.runs?.[0]?.id;
+    ok('deploy 返回 runId', !!runId);
+    const pid = dep.raw.result?.structuredContent?.runs?.[0]?.pid;
+    if (pid) pids.push(pid);
+
+    // 5. 日志
+    const logs = await client.call('dpdeck_get_logs', { runId, lines: 60 });
+    ok('get_logs 返回启动日志', /Started UserServiceApplication/.test(logs.text), logs.text.slice(-300));
+    ok('get_logs 标注日志流已关闭', /日志流已关闭/.test(logs.text));
+    const watchOnly = await client.call('dpdeck_get_logs', { runId, phase: 'watch', lines: 20 });
+    ok('get_logs 支持 phase 过滤', /阶段=watch/.test(watchOnly.text), watchOnly.text.slice(0, 160));
+
+    const st = await client.call('dpdeck_get_run', { runId });
+    ok('get_run 返回阶段链路', /解析配置:done/.test(st.text), st.text.slice(0, 200));
+
+    // 6. 失败场景
+    const bad = await client.call('dpdeck_deploy', { modules: ['pay-service'], env: 'test', waitSec: 120 });
+    ok('失败部署回传失败详情', /启动失败|APPLICATION FAILED TO START/.test(bad.text), bad.text.slice(0, 500));
+
+    // 7. 用 MCP 改配置
+    console.log('  ▸ MCP: upsert_server / upsert_target\n');
+    const addSrv = await client.call('dpdeck_upsert_server', {
+      name: 'mcp-srv',
+      label: 'MCP 加的机器',
+      host: '10.8.8.8',
+      user: 'deploy',
+      baseDir: '/data/mcp',
     });
-    const dText = dep.result?.content?.[0]?.text || '';
-    ok('deploy 工具成功返回', dep.result?.isError === false, JSON.stringify(dep).slice(0, 500));
-    ok('deploy 结果里是成功状态', /\[成功\] user-service/.test(dText), dText.slice(0, 500));
-    const runId = dep.result?.structuredContent?.runs?.[0]?.id;
-    ok('deploy 返回 runId', !!runId, JSON.stringify(dep.result?.structuredContent));
-    const pid = dep.result?.structuredContent?.runs?.[0]?.pid;
-    if (pid) spawnedPids.push(pid);
+    ok('upsert_server 新建成功', /已保存服务器 mcp-srv/.test(addSrv.text), addSrv.text.slice(0, 200));
+    const srvId = addSrv.raw.result?.structuredContent?.id;
 
-    // 6. 读日志
-    const logs = await client.req('tools/call', { name: 'dpdeck_get_logs', arguments: { runId, lines: 60 } });
-    const lText = logs.result?.content?.[0]?.text || '';
-    ok('get_logs 返回启动成功日志', /Started UserServiceApplication/.test(lText), lText.slice(-400));
-    ok('get_logs 标记了日志流已关闭', /日志流已关闭/.test(lText), lText.slice(-300));
-
-    const watchOnly = await client.req('tools/call', { name: 'dpdeck_get_logs', arguments: { runId, phase: 'watch', lines: 30 } });
-    ok('get_logs 支持 phase 过滤', /阶段=watch/.test(watchOnly.result?.content?.[0]?.text || ''), String(watchOnly.result?.content?.[0]?.text || '').slice(0, 200));
-
-    // 7. 状态查询
-    const st = await client.req('tools/call', { name: 'dpdeck_get_run', arguments: { runId } });
-    ok('get_run 返回阶段链路', /解析配置:done/.test(st.result?.content?.[0]?.text || ''), st.result?.content?.[0]?.text);
-
-    // 8. 失败服务 → 错误必须可读
-    const bad = await client.req('tools/call', {
-      name: 'dpdeck_deploy',
-      arguments: { services: ['pay-service'], env: 'test', waitSec: 120 },
+    const addTgt = await client.call('dpdeck_upsert_target', {
+      serverId: 'mcp-srv',
+      moduleId: 'user-service',
+      env: 'mcp',
+      branch: 'release/1.2',
+      port: 7001,
     });
-    const bText = bad.result?.content?.[0]?.text || '';
-    ok('失败部署把失败详情带回来了', /启动失败|APPLICATION FAILED TO START/.test(bText), bText.slice(0, 600));
+    ok('upsert_target 支持用名称引用', /已保存部署关系/.test(addTgt.text), addTgt.text.slice(0, 300));
+    ok('upsert_target 回显远端目录/脚本', /远端目录=.*user-service/.test(addTgt.text), addTgt.text);
 
-    // 9. SSE 日志流
-    const runIdForSse = runId;
-    const sseRes = await fetch(`${BASE}/api/runs/${runIdForSse}/stream`);
-    ok('SSE 返回 event-stream', (sseRes.headers.get('content-type') || '').includes('text/event-stream'), sseRes.headers.get('content-type'));
-    const reader = sseRes.body.getReader();
+    const afterAdd = await client.call('dpdeck_list_targets', { env: 'mcp' });
+    ok('新部署关系能在列表里看到', /user-service → mcp-srv/.test(afterAdd.text), afterAdd.text.slice(-300));
+
+    const delSrv = await fetch(`${BASE}/api/servers/${srvId}`, { method: 'DELETE' }).then((r) => r.json());
+    ok('删除服务器级联清理部署关系', delSrv.removedTargets === 1, JSON.stringify(delSrv));
+
+    // 8. SSE
+    const sse = await fetch(`${BASE}/api/runs/${runId}/stream`);
+    ok('SSE 返回 event-stream', (sse.headers.get('content-type') || '').includes('text/event-stream'));
+    const reader = sse.body.getReader();
     const chunk = await Promise.race([reader.read(), sleep(4000).then(() => ({ value: null }))]);
-    const sseText = chunk.value ? new TextDecoder().decode(chunk.value) : '';
-    ok('SSE 推送了 snapshot 事件', /event: snapshot/.test(sseText), sseText.slice(0, 200));
+    ok('SSE 推送 snapshot', /event: snapshot/.test(chunk.value ? new TextDecoder().decode(chunk.value) : ''));
     reader.cancel().catch(() => {});
 
-    // 10. 未知工具
+    // 9. 未知工具
     const unknown = await client.req('tools/call', { name: 'not_exist', arguments: {} });
     ok('未知工具返回 -32602', unknown.error?.code === -32602, JSON.stringify(unknown));
   } catch (e) {
@@ -192,9 +215,9 @@ async function main() {
     if (slog) out.push(`    server: ${slog.slice(-600)}`);
     if (mcpErr.length) out.push(`    mcp: ${mcpErr.join('').slice(-600)}`);
   } finally {
-    for (const pid of spawnedPids) {
+    for (const p of pids) {
       try {
-        process.kill(pid, 'SIGKILL');
+        process.kill(p, 'SIGKILL');
       } catch {
         /* ignore */
       }

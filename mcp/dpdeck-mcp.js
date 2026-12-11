@@ -118,70 +118,106 @@ const STATUS_TEXT = {
   canceled: '已取消',
 };
 
-async function toolListProfiles(args = {}) {
+async function loadConfig() {
   const cfg = await call('GET', '/api/config');
   if (cfg.error) throw new Error(`配置有语法错误: ${cfg.error}`);
-  const envs = args.env ? cfg.envs.filter((e) => e.name === args.env) : cfg.envs;
-  const services = args.service ? cfg.services.filter((s) => s.name === args.service) : cfg.services;
+  return cfg;
+}
 
-  const lines = [`工作区: ${cfg.workspace}`, `配置文件: ${cfg.file || '(未创建)'}`, ''];
-  lines.push(`环境: ${cfg.envs.map((e) => `${e.name}(${e.label})`).join(' · ')}`);
-  lines.push(`服务器: ${cfg.servers.map((s) => `${s.name}=${s.user}@${s.host}:${s.port}/${s.baseDir}`).join(' · ') || '无'}`);
-  lines.push('', '服务 × 环境：');
-  for (const s of services) {
-    for (const e of envs) {
-      const info = s.envs.find((x) => x.env === e.name);
-      if (!info) continue;
-      lines.push(
-        `- ${s.name} [${e.name}] 模块=${info.module} 机器=${info.serverLabel || '未指定'} 分支=${info.branch} 端口=${info.port || '-'}` +
-          (info.warnings && info.warnings.length ? `  ⚠ ${info.warnings.join(';')}` : '')
-      );
-    }
+const one = (v) => (Array.isArray(v) ? v : v == null ? [] : [v]);
+
+async function toolListTargets(args = {}) {
+  const cfg = await loadConfig();
+  const lines = [`代码根目录: ${cfg.workspace}`, `配置文件: ${cfg.file}`, ''];
+
+  lines.push(`服务器 (${cfg.servers.length})`);
+  for (const s of cfg.servers) {
+    lines.push(
+      `- ${s.name}${s.label && s.label !== s.name ? `（${s.label}）` : ''} = ${s.user}@${s.host}:${s.port} · 部署根目录 ${s.baseDirResolved || s.baseDir} · ${s.targetsCount} 条部署关系`
+    );
+  }
+
+  lines.push('', `模块 (${cfg.modules.length})`);
+  for (const m of cfg.modules) {
+    lines.push(
+      `- ${m.name}${m.label && m.label !== m.name ? `（${m.label}）` : ''} · 路径 ${m.absPath} · 构建 ${m.build?.tool || 'maven'} · 产物 ${m.artifact || ''}${
+        m.exists ? '' : '  ⚠ 路径不存在'
+      }`
+    );
+  }
+
+  const filtered = cfg.targets.filter(
+    (t) =>
+      (!args.env || t.env === args.env) &&
+      (!args.server || t.serverKey === args.server || t.serverName === args.server || t.serverId === args.server)
+  );
+  lines.push('', `部署关系 (${filtered.length}/${cfg.targets.length})`);
+  for (const t of filtered) {
+    lines.push(
+      `- [${t.id}] ${t.moduleKey} → ${t.serverKey} · 环境=${t.env || '未分组'} · 分支=${t.branch || 'auto'} · 目录=${t.remoteDirResolved} · 脚本=${t.scriptResolved} · 端口=${
+        t.port ?? '-'
+      }${t.error ? `  ⚠ ${t.error}` : ''}`
+    );
   }
   return {
     text: lines.join('\n'),
-    structured: { workspace: cfg.workspace, envs: cfg.envs, services: cfg.services, servers: cfg.servers },
+    structured: { workspace: cfg.workspace, servers: cfg.servers, modules: cfg.modules, targets: filtered },
   };
 }
 
-async function toolDeploy(args = {}) {
-  const services = Array.isArray(args.services) ? args.services : args.services ? [args.services] : [];
-  if (!services.length) throw new Error('services 不能为空');
-  if (!args.env) throw new Error('env 不能为空');
+async function resolveTargetIds(args) {
+  const direct = one(args.targetIds).filter(Boolean);
+  if (direct.length) return direct;
+  const mods = one(args.modules).map((m) => String(m).toLowerCase());
+  if (!mods.length) throw new Error('targetIds 或 modules 至少给一个');
+  const cfg = await loadConfig();
+  const hits = cfg.targets.filter(
+    (t) =>
+      (mods.includes(String(t.moduleKey).toLowerCase()) || mods.includes(String(t.id).toLowerCase())) &&
+      (!args.env || t.env === args.env)
+  );
+  if (!hits.length) {
+    throw new Error(`没有匹配的部署关系：modules=${mods.join(',')}${args.env ? ` env=${args.env}` : ''}。先用 dpdeck_list_targets 看看有哪些。`);
+  }
+  return hits.map((t) => t.id);
+}
 
+async function toolDeploy(args = {}) {
+  const ids = await resolveTargetIds(args);
   const res = await call('POST', '/api/deploy', {
-    services,
-    env: args.env,
+    targets: ids,
     branch: args.branch,
     mode: args.mode === 'build' ? 'build' : 'deploy',
     concurrency: args.concurrency,
   });
 
   const waitSec = args.waitSec === 0 ? 0 : Number(args.waitSec || 300);
-  const ids = res.runIds;
   if (!waitSec) {
     return {
       text: [
-        `已提交 ${services.length} 个服务的部署任务（env=${args.env}${args.branch ? `, branch=${args.branch}` : ''}）。`,
-        `runIds: ${ids.join(', ')}`,
+        `已提交 ${ids.length} 条部署任务。`,
+        `runIds: ${res.runIds.join(', ')}`,
         '用 dpdeck_wait_run 等待结果，或 dpdeck_get_logs 查看实时日志。',
       ].join('\n'),
-      structured: { runIds: ids },
+      structured: { runIds: res.runIds, targets: ids },
     };
   }
 
-  const w = await call('POST', '/api/wait', { runIds: ids, timeoutSec: waitSec });
-  const lines = [`部署 ${args.env}${args.branch ? ` @ ${args.branch}` : ''}：${w.done ? '已全部结束' : '等待超时（仍在执行）'}`];
+  const w = await call('POST', '/api/wait', { runIds: res.runIds, timeoutSec: waitSec });
+  const lines = [`部署 ${ids.length} 条：${w.done ? '已全部结束' : '等待超时（仍在执行）'}`];
   for (const r of w.runs || []) {
-    lines.push(`- [${STATUS_TEXT[r.status] || r.status}] ${r.service}${r.branch ? ` @ ${r.branch}` : ''} · ${r.summary || r.error || ''}` + (r.pid ? ` · pid ${r.pid}` : ''));
+    lines.push(
+      `- [${STATUS_TEXT[r.status] || r.status}] ${r.label || r.service}${r.env ? ` @ ${r.env}` : ''}${
+        r.branch ? ` 分支=${r.branch}` : ''
+      } · ${r.summary || r.error || ''}${r.pid ? ` · pid ${r.pid}` : ''}`
+    );
   }
   const failed = (w.runs || []).filter((r) => r.status !== 'success');
   if (failed.length) {
-    lines.push('', '失败详情：');
+    lines.push('', '失败详情（最后 18 行）：');
     for (const r of failed) {
       const lg = await call('GET', `/api/runs/${r.id}/log?lines=18`);
-      lines.push(`--- ${r.service} (${r.id}) ---`);
-      lines.push(lg.text);
+      lines.push(`--- ${r.label || r.service} (${r.id}) ---`, lg.text);
     }
   }
   return { text: lines.join('\n'), structured: w };
@@ -191,7 +227,7 @@ async function toolGetRun(args = {}) {
   if (!args.runId) throw new Error('runId 不能为空');
   const run = await call('GET', `/api/runs/${args.runId}`);
   const lines = [
-    `${run.service} @ ${run.env} · ${run.branch} · ${STATUS_TEXT[run.status] || run.status}`,
+    `${run.label || run.service} @ ${run.env} · ${run.branch} · ${STATUS_TEXT[run.status] || run.status}`,
     `阶段: ${(run.phases || []).map((p) => `${p.label}:${p.status}`).join(' → ')}`,
     `摘要: ${run.result?.summary || run.error || '-'}`,
   ];
@@ -208,13 +244,13 @@ async function toolGetRun(args = {}) {
 
 async function toolGetLogs(args = {}) {
   if (!args.runId) throw new Error('runId 不能为空');
-  const lines = Number(args.lines || 100);
-  const q = new URLSearchParams({ lines: String(lines) });
+  const q = new URLSearchParams({ lines: String(Number(args.lines || 100)) });
   if (args.phase) q.set('phase', args.phase);
   const lg = await call('GET', `/api/runs/${args.runId}/log?${q}`);
   const run = await call('GET', `/api/runs/${args.runId}`);
   const abnormal = lg.log.filter((l) => l.level === 'error' || l.level === 'warn').length;
-  const head = `# ${run.service} @ ${run.env} · ${run.branch} · ${STATUS_TEXT[run.status] || run.status}` +
+  const head =
+    `# ${run.label || run.service} @ ${run.env} · ${run.branch} · ${STATUS_TEXT[run.status] || run.status}` +
     `${args.phase ? ` · 阶段=${args.phase}` : ''} · 共 ${lg.log.length} 行（异常/告警 ${abnormal} 行）`;
   return {
     text: `${head}\n\n${lg.text || '(暂无日志)'}`,
@@ -228,7 +264,7 @@ async function toolWaitRun(args = {}) {
   const w = await call('POST', '/api/wait', { runIds: ids, timeoutSec: Number(args.timeoutSec || 300) });
   const lines = [w.done ? '全部结束' : '等待超时（仍在执行）'];
   for (const r of w.runs || []) {
-    lines.push(`- [${STATUS_TEXT[r.status] || r.status}] ${r.service}${r.phase ? ` (${r.phase})` : ''} · ${r.summary || r.error || ''}`);
+    lines.push(`- [${STATUS_TEXT[r.status] || r.status}] ${r.label || r.service}${r.phase ? ` (${r.phase})` : ''} · ${r.summary || r.error || ''}`);
   }
   return { text: lines.join('\n'), structured: w };
 }
@@ -240,56 +276,94 @@ async function toolCancelRun(args = {}) {
 }
 
 async function toolProbeServer(args = {}) {
-  if (args.name) {
-    const p = await call('GET', `/api/servers/${encodeURIComponent(args.name)}/probe`);
-    return {
-      text: p.ok
-        ? `${args.name}: 在线 ${p.info.hostname} · ${p.info.kernel} · ${p.info.java} · disk ${p.info.disk} · ${p.info.mvn}`
-        : `${args.name}: 不可达 —— ${p.error || '未知错误'}`,
-      structured: p,
-    };
-  }
-  const { servers } = await call('GET', '/api/servers');
+  const cfg = await loadConfig();
+  const list = args.name ? cfg.servers.filter((s) => s.name === args.name || s.id === args.name || s.label === args.name) : cfg.servers;
+  if (!list.length) throw new Error(`没有找到服务器: ${args.name || '(未配置任何服务器)'}`);
   const out = [];
-  for (const s of servers) {
-    const p = await call('GET', `/api/servers/${encodeURIComponent(s.name)}/probe`).catch((e) => ({ ok: false, error: e.message }));
+  for (const s of list) {
+    const p = await call('GET', `/api/servers/${s.id}/probe`).catch((e) => ({ ok: false, error: e.message }));
     out.push({
       name: s.name,
       ok: p.ok,
       text: p.ok
-        ? `${s.name} (${s.user}@${s.host}): 在线 · ${p.info.hostname} · ${p.info.java} · disk ${p.info.disk}`
-        : `${s.name} (${s.user}@${s.host}): 不可达 —— ${p.error || ''}`,
+        ? `${s.name}（${s.user}@${s.host}）在线 · ${p.info.hostname} · ${p.info.java} · 磁盘 ${p.info.disk}`
+        : `${s.name}（${s.user}@${s.host}）不可达 —— ${p.error || ''}`,
     });
   }
   return { text: out.map((o) => o.text).join('\n'), structured: { servers: out } };
 }
 
-async function toolGit() {
-  const g = await call('GET', '/api/git');
-  if (!g.isRepo) return { text: `不是 git 仓库：${g.error || ''}`, structured: g };
-  const lines = [
-    `当前分支: ${g.current}${g.dirty ? '（有未提交改动）' : '（工作区干净）'}`,
-    `本地分支: ${g.branches.map((b) => b.name).join(', ')}`,
-    `远端: ${g.remote || '无'}`,
-  ];
-  return { text: lines.join('\n'), structured: g };
+async function toolGit(args = {}) {
+  const cfg = await loadConfig();
+  let target = cfg.workspace;
+  if (args.module) {
+    const m = cfg.modules.find((x) => x.name === args.module || x.id === args.module || x.label === args.module);
+    if (!m) throw new Error(`模块不存在: ${args.module}`);
+    target = m.gitRoot || m.absPath || m.path;
+  }
+  const g = await call('GET', `/api/git?path=${encodeURIComponent(target)}`);
+  if (!g.isRepo) return { text: `不是 git 仓库（${target}）：${g.error || ''}`, structured: g };
+  return {
+    text: [
+      `目录: ${target}`,
+      `当前分支: ${g.current}${g.dirty ? '（有未提交改动）' : '（工作区干净）'}`,
+      `本地分支: ${g.branches.map((b) => b.name).join(', ')}`,
+      `远端: ${g.remote || '无'}`,
+    ].join('\n'),
+    structured: g,
+  };
 }
 
-async function toolConfig(args = {}) {
-  if ((args.action || 'get') === 'get') {
-    const cfg = await call('GET', '/api/config');
-    return { text: cfg.raw || '', structured: { file: cfg.file, workspace: cfg.workspace } };
-  }
-  if (!args.text) throw new Error('action=set 需要 text');
-  const r = await call('PUT', '/api/config', { text: args.text });
+async function toolUpsertServer(args = {}) {
+  const body = { ...args };
+  const r = body.id
+    ? await call('PUT', `/api/servers/${body.id}`, body)
+    : await call('POST', '/api/servers', body);
+  const s = r.server;
   return {
-    text: `配置已写入 ${r.config.file}：${r.config.services.length} 个服务 · ${r.config.envs.length} 个环境 · ${r.config.servers.length} 台服务器`,
-    structured: r.config,
+    text: `已保存服务器 ${s.name}（${s.id}）：${s.user}@${s.host}:${s.port} · 部署根目录 ${s.baseDir}`,
+    structured: s,
+  };
+}
+
+async function toolUpsertModule(args = {}) {
+  const body = { ...args };
+  const r = body.id ? await call('PUT', `/api/modules/${body.id}`, body) : await call('POST', '/api/modules', body);
+  const m = r.module;
+  return {
+    text: `已保存模块 ${m.name}（${m.id}）：路径 ${m.path} · 构建 ${m.build?.tool} · 产物 ${m.artifact}`,
+    structured: m,
+  };
+}
+
+async function toolUpsertTarget(args = {}) {
+  const cfg = await loadConfig();
+  const findBy = (list, v) => list.find((x) => x.id === v || x.name === v || x.label === v);
+  const srv = findBy(cfg.servers, args.serverId);
+  const mod = findBy(cfg.modules, args.moduleId);
+  if (!srv) throw new Error(`服务器不存在: ${args.serverId}`);
+  if (!mod) throw new Error(`模块不存在: ${args.moduleId}`);
+
+  const body = { ...args, serverId: srv.id, moduleId: mod.id };
+  const r = body.id ? await call('PUT', `/api/targets/${body.id}`, body) : await call('POST', '/api/targets', body);
+  const t = r.target;
+  const preview = await call('GET', `/api/targets/${t.id}/preview`).catch(() => ({}));
+  return {
+    text: [
+      `已保存部署关系 [${t.id}]：${mod.name} → ${srv.name}`,
+      `环境=${t.env || '未分组'} · 分支=${t.branch || 'auto'} · 端口=${t.port ?? '-'}`,
+      `远端目录=${preview.remoteDir || t.remoteDir || '(默认)'} · 启动脚本=${preview.script || t.script || './start.sh'}`,
+      preview.buildCommand ? `构建命令=${preview.buildCommand}` : '',
+      (preview.warnings || []).length ? `⚠ ${preview.warnings.join('；')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    structured: t,
   };
 }
 
 const HANDLERS = {
-  dpdeck_list_profiles: toolListProfiles,
+  dpdeck_list_targets: toolListTargets,
   dpdeck_deploy: toolDeploy,
   dpdeck_get_run: toolGetRun,
   dpdeck_get_logs: toolGetLogs,
@@ -297,7 +371,9 @@ const HANDLERS = {
   dpdeck_cancel_run: toolCancelRun,
   dpdeck_probe_server: toolProbeServer,
   dpdeck_git: toolGit,
-  dpdeck_config: toolConfig,
+  dpdeck_upsert_server: toolUpsertServer,
+  dpdeck_upsert_module: toolUpsertModule,
+  dpdeck_upsert_target: toolUpsertTarget,
 };
 
 /* ==================== JSON-RPC ==================== */
@@ -324,7 +400,7 @@ async function handle(msg) {
           capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
           serverInfo: { name: 'dpdeck', version: VERSION, title: 'dpDeck 部署控制台' },
           instructions:
-            'dpDeck 负责多模块后台服务的打包与部署。典型流程：dpdeck_list_profiles 确认服务与环境 → dpdeck_git 确认分支 → dpdeck_deploy(services, env, branch?) 打包并部署（内部会检出分支、Maven 打包、上传、执行启动脚本、tail 日志判定启动是否正常，命中成功标志后自动关闭日志流）→ 若失败用 dpdeck_get_logs 查 watch/build 阶段日志定位原因。',
+            'dpDeck 负责多模块后台服务的打包与部署。典型流程：dpdeck_list_targets 看清服务器/模块/部署关系 → dpdeck_git 确认分支 → dpdeck_deploy(targetIds 或 modules+env) 打包并部署（内部会检出分支、打包、上传、执行启动脚本、tail 日志判定启动是否正常，命中成功标志后自动关闭日志流）→ 失败用 dpdeck_get_logs 查 watch/build 阶段日志定位原因。要改配置用 dpdeck_upsert_server / dpdeck_upsert_module / dpdeck_upsert_target。',
         });
 
       case 'notifications/initialized':

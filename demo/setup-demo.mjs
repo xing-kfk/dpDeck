@@ -1,8 +1,9 @@
 /**
- * 生成一个可完全离线运行的演示环境：
- *  - demo/workspace   一个多模块「单仓」，2 个正常服务 + 1 个启动失败的服务
- *  - demo/hosts/demo  模拟服务器目录（transport: local，不需要真 SSH）
- *  - demo/dpdeck.demo.yaml
+ * 生成一个可完全离线运行的演示环境（v2 数据模型）：
+ *  - demo/workspace        一个多模块「单仓」：2 个正常服务 + 1 个启动失败的服务
+ *  - demo/hosts/demo{,2}   模拟服务器目录（transport: local，不需要真 SSH）
+ *  - demo/dpdeck.demo.json 三张表：servers / modules / targets
+ *
  * 用它可以在没有任何服务器的情况下完整跑通「打包 → 上传 → 启动 → 看日志 → 关流」。
  */
 import fs from 'node:fs';
@@ -11,7 +12,6 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, '..');
 const WS = path.join(__dirname, 'workspace');
 const HOSTS = path.join(__dirname, 'hosts');
 
@@ -46,7 +46,6 @@ say "[main] Tomcat initialized with port(s): $DPDECK_PORT (http)"
 sleep 2
 say "[main] Tomcat started on port(s): $DPDECK_PORT (http) with context path ''"
 say "[main] Started ${appName} in 3.128 seconds (JVM running for 3.9)"
-# 常驻，模拟真实服务
 while true; do sleep 10; done
 `;
 
@@ -74,10 +73,15 @@ function sh(p, content, mode = 0o755) {
 }
 
 const SERVICES = [
-  { dir: 'user-service', artifactId: 'user-service', name: '用户服务', port: 8081, broken: false },
-  { dir: 'order-service', artifactId: 'order-service', name: '订单服务', port: 8082, broken: false },
-  { dir: 'pay-service', artifactId: 'pay-service', name: '支付服务', port: 8083, broken: true },
+  { dir: 'user-service', label: '用户服务', port: 8081, broken: false },
+  { dir: 'order-service', label: '订单服务', port: 8082, broken: false },
+  { dir: 'pay-service', label: '支付服务（演示启动失败）', port: 8083, broken: true },
 ];
+
+const BUILD_CMD = (broken) =>
+  broken
+    ? "echo '[INFO] compiling {module}...'; mkdir -p {module}/target; echo 'jar' > {module}/target/$(basename {module})-1.0.0.jar; echo '[INFO] BUILD SUCCESS'"
+    : "echo '[INFO] compiling {module} on {branch}...'; sleep 1; mkdir -p {module}/target; echo 'jar: {module} {branch}' > {module}/target/$(basename {module})-1.0.0.jar; echo '[INFO] BUILD SUCCESS'";
 
 export function setupDemo({ quiet = false } = {}) {
   fs.rmSync(WS, { recursive: true, force: true });
@@ -85,7 +89,6 @@ export function setupDemo({ quiet = false } = {}) {
   fs.mkdirSync(WS, { recursive: true });
   fs.mkdirSync(HOSTS, { recursive: true });
 
-  // 父 pom，让「Maven 多模块」的场景看起来真实
   fs.writeFileSync(
     path.join(WS, 'pom.xml'),
     `<?xml version="1.0" encoding="UTF-8"?>
@@ -103,20 +106,19 @@ export function setupDemo({ quiet = false } = {}) {
   for (const s of SERVICES) {
     const dir = path.join(WS, s.dir);
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, 'pom.xml'), POM(s.artifactId, s.name, s.port));
+    fs.writeFileSync(path.join(dir, 'pom.xml'), POM(s.dir, s.dir, s.port));
     fs.mkdirSync(path.join(dir, 'src/main/java/com/demo'), { recursive: true });
     fs.writeFileSync(
       path.join(dir, 'src/main/java/com/demo/Application.java'),
-      `package com.demo;\n\npublic class Application {\n  public static void main(String[] a) {\n    System.out.println("${s.name} starting");\n  }\n}\n`
+      `package com.demo;\n\npublic class Application {\n  public static void main(String[] a) {\n    System.out.println("${s.dir} starting");\n  }\n}\n`
     );
-    const pascal = (s) => s.split(/[-_]/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('');
+    const pascal = (x) => x.split(/[-_]/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join('');
     sh(
       path.join(dir, 'start.sh'),
-      s.broken ? START_FAIL(s.artifactId) : START_OK(`${pascal(s.artifactId)}Application`, s.name)
+      s.broken ? START_FAIL(`${pascal(s.dir)}Application`) : START_OK(`${pascal(s.dir)}Application`, s.label)
     );
   }
 
-  // git 仓库：主分支 develop（模拟测试环境分支）+ release/1.2（模拟预发）
   const git = (...args) => execFileSync('git', args, { cwd: WS, stdio: 'pipe' }).toString();
   git('init', '-q', '-b', 'develop');
   git('config', 'user.email', 'demo@dpdeck.local');
@@ -129,77 +131,108 @@ export function setupDemo({ quiet = false } = {}) {
   git('commit', '-q', '-m', 'chore: release 1.2 分支');
   git('checkout', '-q', 'develop');
 
-  const yaml = `# dpDeck 演示配置（transport: local，不需要真实服务器）
-version: 1
-workspace: ./workspace
+  const servers = [
+    {
+      id: 'srv_demo01',
+      name: 'demo-01',
+      label: '本地演示机 01',
+      transport: 'local',
+      host: '127.0.0.1',
+      port: 22,
+      user: 'deploy',
+      keyPath: '',
+      passwordEnv: '',
+      baseDir: './hosts/demo',
+      sshOptions: [],
+      javaHome: '',
+      note: '演练用：把本机目录当作远端服务器',
+    },
+    {
+      id: 'srv_demo02',
+      name: 'demo-02',
+      label: '本地演示机 02',
+      transport: 'local',
+      host: '127.0.0.1',
+      port: 22,
+      user: 'deploy',
+      keyPath: '',
+      passwordEnv: '',
+      baseDir: './hosts/demo2',
+      sshOptions: [],
+      javaHome: '',
+      note: '演示同一模块部署到第二台机器、走另一个分支',
+    },
+  ];
 
-defaults:
-  build:
-    tool: custom
-  deploy:
-    script: ./start.sh
-    artifact: target/*.jar
-    keepReleases: 3
-  log:
-    path: logs/app.log
-    success: "Started .* in [0-9.]+ seconds"
-    failure: "APPLICATION FAILED TO START|Address already in use"
-    timeoutSec: 40
-    graceSec: 3
-    tailLines: 120
+  const modules = SERVICES.map((s) => ({
+    id: `mod_${s.dir.replace(/-/g, '_')}`,
+    name: s.dir,
+    label: s.label,
+    path: path.join(WS, s.dir),
+    repoRoot: WS,
+    build: { tool: 'custom', args: [], command: BUILD_CMD(s.broken) },
+    artifact: 'target/*.jar',
+    extra: ['start.sh'],
+    log: {},
+    note: '演示模块：构建命令用 custom 模拟，不真的跑 Maven',
+  }));
 
-servers:
-  local-demo:
-    transport: local
-    baseDir: ./hosts/demo
+  const mk = (serverId, moduleId, env, branch, port, dirName, baseDir) => ({
+    id: `tgt_${moduleId.replace('mod_', '')}_${env}`,
+    serverId,
+    moduleId,
+    env,
+    branch,
+    remoteDir: '{baseDir}/{env}/{module}',
+    script: './start.sh',
+    scriptArgs: '',
+    port,
+    artifact: '',
+    keepReleases: null,
+    layout: '',
+    variables: { SPRING_PROFILES_ACTIVE: env },
+    extra: [],
+    log: {},
+    note: '',
+  });
 
-envs:
-  test:
-    label: 测试环境
-    branch: auto
-    servers: [local-demo]
-  staging:
-    label: 预发环境
-    branch: release/1.2
-    servers: [local-demo]
+  const targets = [
+    mk('srv_demo01', 'mod_user_service', 'test', 'auto', 8081, 'user-service', './hosts/demo'),
+    mk('srv_demo02', 'mod_order_service', 'test', 'auto', 8082, 'order-service', './hosts/demo2'),
+    mk('srv_demo01', 'mod_pay_service', 'test', 'auto', 8083, 'pay-service', './hosts/demo'),
+    mk('srv_demo02', 'mod_user_service', 'staging', 'release/1.2', 9081, 'user-service', './hosts/demo2'),
+  ];
 
-services:
-  user-service:
-    label: 用户服务
-    module: user-service
-    extra: [start.sh]
-    build:
-      command: "echo '[INFO] compiling {service} on {branch}...'; sleep 1; mkdir -p {module}/target; echo 'jar: {service} {branch}' > {module}/target/{service}-1.0.0.jar; echo '[INFO] BUILD SUCCESS'"
-    envs:
-      test:    { port: 8081 }
-      staging: { port: 9081 }
+  const config = {
+    version: 2,
+    workspace: WS,
+    defaults: {
+      build: { tool: 'maven', args: ['-DskipTests'], command: '' },
+      artifact: 'target/*.jar',
+      extra: [],
+      script: './start.sh',
+      keepReleases: 3,
+      layout: 'fixed',
+      log: {
+        path: 'logs/app.log',
+        success: 'Started .* in [0-9.]+ seconds|JVM running for',
+        failure: 'APPLICATION FAILED TO START|Address already in use',
+        timeoutSec: 40,
+        graceSec: 3,
+        tailLines: 120,
+      },
+    },
+    servers,
+    modules,
+    targets,
+  };
 
-  order-service:
-    label: 订单服务
-    module: order-service
-    extra: [start.sh]
-    build:
-      command: "echo '[INFO] compiling {service} on {branch}...'; sleep 1; mkdir -p {module}/target; echo 'jar: {service} {branch}' > {module}/target/{service}-1.0.0.jar; echo '[INFO] BUILD SUCCESS'"
-    envs:
-      test:    { port: 8082 }
-      staging: { port: 9082 }
-
-  pay-service:
-    label: 支付服务（演示启动失败）
-    module: pay-service
-    extra: [start.sh]
-    build:
-      command: "echo '[INFO] compiling {service}...'; mkdir -p {module}/target; echo 'jar' > {module}/target/{service}-1.0.0.jar; echo '[INFO] BUILD SUCCESS'"
-    envs:
-      test: { port: 8083 }
-`;
-
-  fs.writeFileSync(path.join(__dirname, 'dpdeck.demo.yaml'), yaml);
+  fs.writeFileSync(path.join(__dirname, 'dpdeck.demo.json'), `${JSON.stringify(config, null, 2)}\n`);
 
   const info = {
     workspace: WS,
     hosts: HOSTS,
-    config: path.join(__dirname, 'dpdeck.demo.yaml'),
+    config: path.join(__dirname, 'dpdeck.demo.json'),
     branch: git('rev-parse', '--abbrev-ref', 'HEAD').trim(),
     branches: git('for-each-ref', '--format=%(refname:short)', 'refs/heads')
       .split('\n')
@@ -207,11 +240,14 @@ services:
       .filter(Boolean),
   };
   if (!quiet) {
-    console.log('[demo] 已生成演示环境');
-    console.log(`  工作区   ${info.workspace}`);
-    console.log(`  配置     ${info.config}`);
-    console.log(`  分支     ${info.branches.join(', ')}（当前 ${info.branch}）`);
-    console.log('\n启动: node server.js --config demo/dpdeck.demo.yaml --port 7789');
+    console.log('[demo] 已生成演示环境（v2 数据模型）');
+    console.log(`  代码目录   ${info.workspace}`);
+    console.log(`  配置       ${info.config}`);
+    console.log(`  服务器     ${servers.map((s) => s.label).join(', ')}`);
+    console.log(`  模块       ${modules.map((m) => m.name).join(', ')}`);
+    console.log(`  部署关系   ${targets.length} 条（test × 3 + staging × 1）`);
+    console.log(`  分支       ${info.branches.join(', ')}（当前 ${info.branch}）`);
+    console.log('\n启动: node server.js --config demo/dpdeck.demo.json --port 7789');
   }
   return info;
 }

@@ -1,0 +1,515 @@
+/* 部署页：部署关系列表 + 批量部署 + 实时日志 */
+import {
+  $,
+  $$,
+  api,
+  esc,
+  toast,
+  shortPath,
+  fmtMs,
+  stamp,
+  STATUS_TEXT,
+  STATUS_CLASS,
+  TERMINAL,
+} from './core.js';
+import { S, targets, serverById, moduleById, envList } from './state.js';
+
+const branchCache = new Map(); // moduleId -> {branches, current}
+let refreshTimer = null;
+
+/* ==================== 列表 ==================== */
+export function renderDeployPage() {
+  renderFilters();
+  renderTargetRows();
+  renderActionBar();
+}
+
+function renderFilters() {
+  const box = $('#envFilter');
+  const envs = envList();
+  const total = targets().length;
+  if (!total) {
+    box.innerHTML = '';
+    return;
+  }
+  const items = [{ name: 'ALL', count: total }, ...envs];
+  box.innerHTML = items
+    .map(
+      (e) =>
+        `<button class="filter-chip ${S.envFilter === e.name ? 'active' : ''}" data-env="${esc(e.name)}">${
+          e.name === 'ALL' ? '全部' : esc(e.name)
+        }<span class="n">${e.count}</span></button>`
+    )
+    .join('');
+  box.onclick = (e) => {
+    const chip = e.target.closest('.filter-chip');
+    if (!chip) return;
+    S.envFilter = chip.dataset.env;
+    renderDeployPage();
+  };
+}
+
+function visibleTargets() {
+  const list = targets();
+  return S.envFilter === 'ALL' ? list : list.filter((t) => (t.env || '未分组') === S.envFilter);
+}
+
+function lastRunOfTarget(id) {
+  let best = null;
+  for (const r of S.runs.values()) {
+    if (r.result?.targetId !== id) continue;
+    if (!best || new Date(r.createdAt) > new Date(best.createdAt)) best = r;
+  }
+  if (best) return best;
+  for (const h of S.history) {
+    if (h.targetId === id) return h;
+  }
+  return null;
+}
+
+function renderTargetRows() {
+  const box = $('#targetList');
+  const list = visibleTargets();
+  if (!targets().length) {
+    box.innerHTML = `<div class="panel"><div class="cta-empty">
+      <p>还没有部署关系</p>
+      <span>先到「服务器」登记机器、到「模块」登记代码路径，然后在「部署关系」把他们挂起来。挂好之后这里就能一键部署。</span>
+      <div class="steps"><span class="step">服务器 → 新增</span><span class="step">模块 → 扫描导入</span><span class="step">部署关系 → 批量添加</span></div>
+    </div></div>`;
+    return;
+  }
+
+  // 按服务器分组，因为「这台机器上有哪些模块」是最常用的视角
+  const groups = new Map();
+  for (const t of list) {
+    const key = t.serverId || 'unknown';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(t);
+  }
+
+  box.innerHTML = [...groups.entries()]
+    .map(([serverId, rows]) => {
+      const srv = serverById(serverId);
+      return `<div class="group">
+        <div class="group-head">
+          <span class="group-name">${esc(srv?.label || srv?.name || '服务器已删除')}
+            ${srv ? `<span class="badge ${srv.transport === 'local' ? 'warn' : ''}">${esc(srv.transport)}</span>` : ''}
+          </span>
+          <span class="group-host">${srv ? `${esc(srv.user)}@${esc(srv.host)}` : ''}</span>
+          <span class="group-host" title="${esc(srv?.baseDirResolved || srv?.baseDir || '')}">${esc(
+            shortPath(srv?.baseDirResolved || srv?.baseDir || '')
+          )}</span>
+          <span class="group-count">${rows.length} 个模块</span>
+        </div>
+        ${rows.map((t) => rowHtml(t)).join('')}
+      </div>`;
+    })
+    .join('');
+
+  box.onclick = onRowClick;
+  box.onchange = onRowChange;
+  $$('.branch-select', box).forEach((sel) => fillBranches(sel, sel.dataset.module));
+}
+
+function rowHtml(t) {
+  const mod = moduleById(t.moduleId);
+  const last = lastRunOfTarget(t.id);
+  const pill = last
+    ? `<span class="pill ${STATUS_CLASS[last.status] || 'idle'}">${STATUS_TEXT[last.status] || last.status}</span>`
+    : '<span class="pill idle">未部署</span>';
+  const cached = branchCache.get(t.moduleId);
+  const cur = t.branch || 'auto';
+  const opts = [{ name: 'auto', label: 'auto（当前分支）' }, ...(cached?.branches || []).map((b) => ({ name: b.name, label: b.name }))];
+  const has = opts.some((o) => o.name === cur);
+  if (!has) opts.push({ name: cur, label: cur });
+
+  return `<div class="trow ${S.selected.has(t.id) ? 'selected' : ''} ${t.error ? 'disabled' : ''}" data-id="${t.id}">
+    <input class="svc-check" type="checkbox" ${S.selected.has(t.id) ? 'checked' : ''} ${t.error ? 'disabled' : ''} />
+    <div>
+      <div class="t-name"><span>${esc(t.moduleName)}</span>${t.error ? '<span class="badge err">配置异常</span>' : ''}</div>
+      <div class="t-sub">${esc(t.env || '未分组')} · ${t.port ? `:${esc(t.port)}` : '无端口'} · ${esc(mod?.build?.tool || '')}</div>
+    </div>
+    <div>
+      <div class="t-name"><span>${esc(t.serverName)}</span></div>
+      <div class="t-sub">${esc(t.serverHost || '')}</div>
+    </div>
+    <div>
+      <select class="branch-select" data-module="${t.moduleId}" data-id="${t.id}" title="切换分支（立即保存到部署关系）">
+        ${opts.map((o) => `<option value="${esc(o.name)}" ${o.name === cur ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}
+      </select>
+    </div>
+    <div class="t-dir" title="${esc(t.remoteDirResolved)}">${esc(shortPath(t.remoteDirResolved))}</div>
+    <div>${pill}</div>
+    <div class="t-actions">
+      <button class="mini" data-act="deploy" title="只部署这一条">部署</button>
+      <button class="mini" data-act="edit" title="编辑部署关系">编辑</button>
+    </div>
+  </div>`;
+}
+
+async function fillBranches(sel, moduleId) {
+  if (!moduleId || branchCache.has(moduleId)) return;
+  try {
+    const r = await api(`/api/modules/${moduleId}/branches`);
+    if (r.error) return;
+    branchCache.set(moduleId, r);
+    const cur = sel.value;
+    const opts = [{ name: 'auto', label: 'auto（当前分支）' }, ...(r.branches || []).map((b) => ({ name: b.name, label: b.name }))];
+    if (!opts.some((o) => o.name === cur)) opts.push({ name: cur, label: cur });
+    sel.innerHTML = opts
+      .map((o) => `<option value="${esc(o.name)}" ${o.name === cur ? 'selected' : ''}>${esc(o.label)}</option>`)
+      .join('');
+  } catch {
+    /* 静默：读不到分支就保持文本框 */
+  }
+}
+
+function onRowClick(e) {
+  const row = e.target.closest('.trow');
+  if (!row) return;
+  const id = row.dataset.id;
+  const act = e.target.closest('[data-act]')?.dataset.act;
+
+  if (act === 'deploy') {
+    deployTargets([id]);
+    return;
+  }
+  if (act === 'edit') {
+    document.dispatchEvent(new CustomEvent('dpdeck:edit-target', { detail: id }));
+    return;
+  }
+  // 点其它地方 = 切换勾选
+  if (S.selected.has(id)) S.selected.delete(id);
+  else S.selected.add(id);
+  row.classList.toggle('selected', S.selected.has(id));
+  const cb = $('.svc-check', row);
+  if (cb) cb.checked = S.selected.has(id);
+  renderActionBar();
+}
+
+async function onRowChange(e) {
+  const sel = e.target.closest('.branch-select');
+  if (!sel) return;
+  const id = sel.dataset.id;
+  const branch = sel.value;
+  try {
+    await api(`/api/targets/${id}`, { method: 'PUT', body: { branch: branch === 'auto' ? '' : branch } });
+    const t = targets().find((x) => x.id === id);
+    if (t) t.branch = branch === 'auto' ? '' : branch;
+    toast(`分支已改为 ${branch}`, 'ok');
+  } catch (err) {
+    toast(`保存分支失败：${err.message}`, 'err');
+  }
+}
+
+function renderActionBar() {
+  const n = S.selected.size;
+  const srv = new Set([...S.selected].map((id) => targets().find((t) => t.id === id)?.serverName).filter(Boolean));
+  $('#abCount').textContent = n ? `已选 ${n} 条 · ${[...srv].join(', ')}` : '已选 0 条';
+  $('#btnDeploy').disabled = !n;
+}
+
+/* ==================== 部署 ==================== */
+export async function deployTargets(ids) {
+  const list = ids && ids.length ? ids : [...S.selected];
+  if (!list.length) return toast('先勾选部署关系', 'err');
+  const btn = $('#btnDeploy');
+  btn.disabled = true;
+  try {
+    const res = await api('/api/deploy', {
+      method: 'POST',
+      body: {
+        targets: list,
+        mode: $('#modeSelect').value,
+        concurrency: Number($('#concSelect').value),
+      },
+    });
+    startBatch(res.runIds, res.runs);
+    if (S.selected.size) {
+      S.selected.clear();
+      renderDeployPage();
+    }
+  } catch (e) {
+    toast(`部署请求失败：${e.message}`, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+export function startBatch(runIds, runs) {
+  S.batch = { runIds, startedAt: Date.now(), total: runIds.length, finished: false };
+  const box = $('#runs');
+  $('#batchSummary').hidden = true;
+  for (const r of runs || []) S.runs.set(r.id, r);
+  for (const id of runIds) {
+    const run = S.runs.get(id) || { id, service: id, label: id, status: 'queued', phases: [] };
+    const { root } = createRunCard(run);
+    box.prepend(root);
+    connectStream(id);
+  }
+  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+export function restoreRuns(runs) {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  const recent = (runs || [])
+    .filter((r) => new Date(r.createdAt).getTime() > cutoff)
+    .sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt))
+    .slice(-8);
+  if (!recent.length) return;
+  const box = $('#runs');
+  for (const r of recent) {
+    if (S.cardMap.has(r.id)) continue;
+    S.runs.set(r.id, r);
+    const { root } = createRunCard(r);
+    box.appendChild(root);
+    connectStream(r.id);
+  }
+}
+
+function createRunCard(run) {
+  const root = document.createElement('div');
+  root.className = 'run-card';
+  root.dataset.id = run.id;
+  const phaseCount = run.phases?.length || 8;
+  root.innerHTML = `
+    <div class="rc-head">
+      <span class="pill run rc-status">进行中</span>
+      <span class="rc-name">${esc(run.label || run.service)}</span>
+      <span class="muted mono" style="font-size:10.5px">${esc(run.service)}</span>
+      <span class="rc-branch">${esc(run.branch || 'auto')}</span>
+      <span class="rc-id">${esc(run.id)}</span>
+      <div class="rc-spacer"></div>
+      <span class="rc-dur">0.0s</span>
+    </div>
+    <div class="rc-phases">${Array.from({ length: phaseCount }, () => '<i class="ph pending"></i>').join('')}</div>
+    <div class="ph-labels">${(run.phases || []).map((p) => `<span>${esc(p.label)}</span>`).join('')}</div>
+    <div class="rc-result"></div>
+    <div class="log-wrap">
+      <div class="log-bar">
+        <span class="lb-title">console</span>
+        <label class="toggle"><input type="checkbox" class="cb-follow" checked />自动滚动</label>
+        <label class="toggle"><input type="checkbox" class="cb-errors" />只看异常</label>
+        <div class="lb-spacer"></div>
+        <span class="lb-phase"></span>
+        <button class="mini btn-cancel">取消</button>
+      </div>
+      <div class="log"><div class="log-empty">等待日志…</div></div>
+    </div>`;
+
+  const refs = {
+    root,
+    status: $('.rc-status', root),
+    dur: $('.rc-dur', root),
+    branch: $('.rc-branch', root),
+    bars: $$('.ph', root),
+    labels: $$('.ph-labels span', root),
+    result: $('.rc-result', root),
+    log: $('.log', root),
+    follow: $('.cb-follow', root),
+    errors: $('.cb-errors', root),
+    phase: $('.lb-phase', root),
+    cancel: $('.btn-cancel', root),
+    lines: 0,
+    snapshotDone: false,
+  };
+  refs.errors.onchange = () => refs.log.classList.toggle('filter-err', refs.errors.checked);
+  refs.cancel.onclick = () => cancelRun(run.id);
+
+  const card = { run, refs };
+  S.cardMap.set(run.id, card);
+  applyRun(card);
+  return { root, refs };
+}
+
+function applyRun(c) {
+  const { run, refs } = c;
+  S.runs.set(run.id, run); // 让列表里的「上次结果」用最新状态
+  const st = run.status;
+  refs.status.className = `pill ${STATUS_CLASS[st] || 'idle'} rc-status`;
+  refs.status.textContent = STATUS_TEXT[st] || st;
+  refs.root.classList.toggle('ok', st === 'success');
+  refs.root.classList.toggle('err', st === 'failed' || st === 'timeout');
+  refs.branch.textContent = run.branch || 'auto';
+
+  for (const [i, p] of (run.phases || []).entries()) {
+    if (refs.bars[i]) refs.bars[i].className = `ph ${p.status || 'pending'}`;
+    if (refs.labels[i]) {
+      refs.labels[i].className = p.status === 'running' ? 'active' : p.status === 'done' ? 'done' : p.status === 'failed' ? 'failed' : '';
+      refs.labels[i].title = `${p.label}${p.detail ? ` · ${p.detail}` : ''}`;
+    }
+  }
+  const running = (run.phases || []).find((p) => p.status === 'running');
+  refs.phase.textContent = running ? running.label : '';
+
+  if (run.durationMs != null) refs.dur.textContent = fmtMs(run.durationMs);
+  else refs.dur.textContent = fmtMs(Date.now() - (new Date(run.startedAt || run.createdAt).getTime() || Date.now()));
+
+  if (st === 'success') {
+    const r = run.result || {};
+    refs.result.innerHTML = `
+      <span class="pill ok">启动正常</span>
+      <span>${esc(r.summary || '')}</span>
+      ${r.remoteFile ? `<span class="path">${esc(r.remoteFile)}</span>` : ''}
+      ${r.pid ? `<span class="path">pid ${esc(r.pid)}</span>` : ''}`;
+    refs.cancel.disabled = true;
+    refs.cancel.textContent = '已完成';
+  } else if (TERMINAL.has(st)) {
+    refs.result.innerHTML = `
+      <span class="pill ${STATUS_CLASS[st]}">${STATUS_TEXT[st]}</span>
+      <span>${esc(run.error || run.result?.summary || '')}</span>
+      ${run.result?.pid ? `<span class="path">pid ${esc(run.result.pid)}</span>` : ''}`;
+    refs.cancel.disabled = true;
+    refs.cancel.textContent = '已结束';
+  } else {
+    refs.result.innerHTML = `<span class="muted">${esc((run.phases || []).find((p) => p.status === 'running')?.detail || '正在执行…')}</span>`;
+  }
+
+  if (TERMINAL.has(st)) {
+    // 行内的「上次结果」徽标跟着刷新
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => renderTargetRows(), 400);
+    const es = S.streams.get(run.id);
+    if (es) {
+      setTimeout(() => {
+        es.close();
+        S.streams.delete(run.id);
+      }, 1200);
+    }
+    maybeFinishBatch();
+  }
+}
+
+export function tickDurations() {
+  for (const { run, refs } of S.cardMap.values()) {
+    if (run.status === 'running' || run.status === 'queued') {
+      const t0 = new Date(run.startedAt || run.createdAt).getTime();
+      refs.dur.textContent = fmtMs(Date.now() - t0);
+    }
+  }
+}
+
+function appendLog(c, entries) {
+  const { refs } = c;
+  const emptyEl = $('.log-empty', refs.log);
+  if (emptyEl) emptyEl.remove();
+  const atBottom = refs.log.scrollHeight - refs.log.scrollTop - refs.log.clientHeight < 40;
+  const frag = document.createDocumentFragment();
+  for (const e of entries) {
+    const ln = document.createElement('div');
+    ln.className = `ln lv-${e.level || 'out'}`;
+    const t = document.createElement('span');
+    t.className = 't';
+    t.textContent = stamp(e.t || e.ts);
+    const tx = document.createElement('span');
+    tx.className = 'tx';
+    tx.textContent = e.text;
+    ln.append(t, tx);
+    frag.appendChild(ln);
+    refs.lines++;
+  }
+  refs.log.appendChild(frag);
+  while (refs.log.children.length > 2500) refs.log.firstElementChild.remove();
+  if (refs.follow.checked && (atBottom || refs.lines < 40)) refs.log.scrollTop = refs.log.scrollHeight;
+}
+
+function connectStream(runId) {
+  if (S.streams.has(runId)) return;
+  const es = new EventSource(`/api/runs/${runId}/stream`);
+  S.streams.set(runId, es);
+
+  es.addEventListener('snapshot', (ev) => {
+    const d = JSON.parse(ev.data);
+    const c = S.cardMap.get(runId);
+    if (!c) return;
+    c.run = { ...c.run, ...d.run };
+    applyRun(c);
+    if (!c.refs.snapshotDone && d.log?.length) {
+      c.refs.snapshotDone = true;
+      appendLog(c, d.log);
+    }
+  });
+  es.addEventListener('log', (ev) => {
+    const d = JSON.parse(ev.data);
+    const c = S.cardMap.get(runId);
+    if (c) appendLog(c, [d]);
+  });
+  es.addEventListener('phase', (ev) => {
+    const d = JSON.parse(ev.data);
+    const c = S.cardMap.get(runId);
+    if (!c) return;
+    const idx = c.run.phases.findIndex((p) => p.key === d.phase.key);
+    if (idx >= 0) c.run.phases[idx] = d.phase;
+    applyRun(c);
+  });
+  es.addEventListener('run', (ev) => {
+    const d = JSON.parse(ev.data);
+    const c = S.cardMap.get(runId);
+    if (!c) return;
+    c.run = { ...c.run, ...d.run };
+    applyRun(c);
+  });
+  es.onerror = () => {
+    const c = S.cardMap.get(runId);
+    if (c && !TERMINAL.has(c.run.status)) {
+      setTimeout(() => {
+        if (!TERMINAL.has(c.run.status)) {
+          es.close();
+          S.streams.delete(runId);
+          connectStream(runId);
+        }
+      }, 2000);
+    } else {
+      es.close();
+      S.streams.delete(runId);
+    }
+  };
+}
+
+async function cancelRun(runId) {
+  try {
+    await api(`/api/runs/${runId}/cancel`, { method: 'POST' });
+    toast('已发送取消请求');
+  } catch (e) {
+    toast(`取消失败：${e.message}`, 'err');
+  }
+}
+
+function maybeFinishBatch() {
+  if (!S.batch || S.batch.finished) return;
+  const created = S.batch.runIds.filter((id) => S.cardMap.has(id));
+  if (created.length < S.batch.runIds.length) return; // 卡片还没建全，等下一轮
+  const runs = S.batch.runIds.map((id) => S.cardMap.get(id)?.run).filter(Boolean);
+  if (!runs.length || !runs.every((r) => TERMINAL.has(r.status))) return;
+  S.batch.finished = true;
+
+  const ok = runs.filter((r) => r.status === 'success').length;
+  const bad = runs.length - ok;
+  const total = runs.reduce((a, r) => a + (r.durationMs || 0), 0);
+  const el = $('#batchSummary');
+  el.hidden = false;
+  el.className = `batch-summary ${bad ? 'bad' : 'ok'}`;
+  el.innerHTML = `
+    <span class="bs-title">${bad ? '⚠ 部分失败' : '✓ 全部成功'}</span>
+    <span>${ok} / ${runs.length} 条部署完成</span>
+    <span class="bs-meta">总耗时 ${fmtMs(total)}</span>
+    <span class="bs-meta">${runs.map((r) => `${r.service}:${STATUS_TEXT[r.status]}`).join('  ')}</span>
+    <div class="rc-spacer" style="flex:1"></div>
+    <button class="btn ghost sm" id="btnCloseLogs">关闭全部日志流</button>`;
+  const btn = $('#btnCloseLogs', el);
+  if (btn) {
+    btn.onclick = () => {
+      for (const [id, es] of S.streams) {
+        es.close();
+        S.streams.delete(id);
+      }
+      btn.textContent = '日志流已关闭';
+      btn.disabled = true;
+    };
+  }
+}
+
+export function bindDeployPage() {
+  $('#btnDeploy').onclick = () => deployTargets();
+  $('#btnRefreshDeploy').onclick = () => document.dispatchEvent(new Event('dpdeck:changed'));
+}

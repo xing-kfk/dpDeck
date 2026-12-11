@@ -12,28 +12,44 @@ export class DeployEngine {
     this.active = new Map(); // runId -> {abort, tail}
   }
 
-  async deployBatch({ services, env, branch, mode = 'deploy', concurrency = 3, note } = {}) {
-    const list = (services || []).filter(Boolean);
-    if (!list.length) throw new Error('未选择要部署的服务');
+  /**
+   * 批量部署：一条「部署关系」= 一次 run
+   * @param {{targets:string[], branch?:string, mode?:string, concurrency?:number, note?:string}} p
+   */
+  async deployBatch({ targets, branch, mode = 'deploy', concurrency = 3, note } = {}) {
+    const list = (targets || []).filter(Boolean);
+    if (!list.length) throw new Error('未选择要部署的部署关系');
     const groupId = `g${Date.now().toString(36)}`;
-    const runs = list.map((service) => {
-      let meta = { service, env, mode, note, groupId };
+    const items = list.map((targetId) => {
+      const t = this.config.target(targetId);
+      const mod = t ? this.config.module(t.moduleId) : null;
+      const meta = {
+        service: mod ? mod.name : targetId,
+        label: null,
+        env: t?.env || '',
+        envLabel: t?.env || '未分组',
+        branch: t?.branch || 'auto',
+        mode,
+        note,
+        groupId,
+        targetId,
+      };
       try {
-        const p = this.config.resolveProfile(service, env, { branch });
+        const p = this.config.resolveTarget(targetId, { branch });
         meta.label = p.label;
         meta.envLabel = p.envLabel;
         meta.branch = p.branch;
       } catch (e) {
-        meta.label = service;
-        meta.envLabel = env;
+        meta.label = meta.service;
         meta.error = e.message;
       }
       const run = this.store.create(meta);
-      return { run, profileError: meta.error };
+      run.result.targetId = targetId;
+      return { run, targetId, profileError: meta.error };
     });
 
     const limit = Math.max(1, Math.min(6, Number(concurrency) || 3));
-    const queue = [...runs];
+    const queue = [...items];
     const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
       while (queue.length) {
         const item = queue.shift();
@@ -42,11 +58,21 @@ export class DeployEngine {
           this.store.finish(item.run, 'failed', {}, item.profileError);
           continue;
         }
-        await this.runOne(item.run, { service: item.run.service, env, branch, mode });
+        await this.runOne(item.run, { targetId: item.targetId, branch, mode });
       }
     });
-    await Promise.all(workers);
-    return { groupId, runIds: runs.map((r) => r.run.id) };
+    // 关键：不 await。部署是长任务，接口要立刻返回 runIds，
+    // 前端通过 SSE 实时看进度；CLI/MCP 用 /api/wait 等结果。
+    Promise.all(workers).catch((e) => {
+      for (const item of items) {
+        const run = this.store.get(item.run.id);
+        if (run && run.status === 'running') {
+          this.store.log(run, run.phase, 'error', `✖ 内部异常：${e.message}`);
+          this.store.finish(run, 'failed', {}, e.message);
+        }
+      }
+    });
+    return { groupId, runIds: items.map((r) => r.run.id) };
   }
 
   cancel(runId) {
@@ -57,7 +83,7 @@ export class DeployEngine {
     return true;
   }
 
-  async runOne(run, { service, env, branch, mode }) {
+  async runOne(run, { targetId, branch, mode }) {
     const store = this.store;
     const abort = new AbortController();
     const handle = { abort, tail: null };
@@ -72,19 +98,23 @@ export class DeployEngine {
     try {
       // ---------- 1. 解析配置 ----------
       store.phaseStart(run, 'resolve');
-      profile = this.config.resolveProfile(service, env, { branch });
+      profile = this.config.resolveTarget(targetId, { branch });
       run.label = profile.label;
+      run.service = profile.service;
       run.envLabel = profile.envLabel;
       run.branch = profile.branch;
       transport = new Transport(profile.server || { transport: 'local', name: 'local', baseDir: '.' });
 
-      log('resolve', 'info', `服务 ${profile.label} (${service}) · 环境 ${profile.envLabel}`);
-      log('resolve', 'info', `模块 ${profile.module} · 分支 ${profile.branch === 'auto' ? `auto(当前分支)` : profile.branch}`);
-      if (profile.server) log('resolve', 'info', `目标机 ${profile.server.name} (${profile.server.transport}://${profile.server.user}@${profile.server.host}:${profile.server.port}) · 目录 ${profile.remoteDir}`);
+      log('resolve', 'info', `模块 ${profile.label}（${profile.service}）· 环境 ${profile.envLabel}`);
+      log('resolve', 'info', `代码路径 ${profile.moduleAbs}`);
+      log('resolve', 'info', `分支 ${profile.branch === 'auto' ? 'auto（仓库当前分支）' : profile.branch}`);
+      if (profile.server) {
+        log('resolve', 'info', `目标机 ${profile.server.label}（${profile.server.transport}://${profile.server.user}@${profile.server.host}:${profile.server.port}）· 目录 ${profile.remoteDir}`);
+      }
       log('resolve', 'info', `构建命令 ${profile.buildCommand}`);
       for (const w of profile.warnings) log('resolve', 'warn', `⚠ ${w}`);
-      if (!profile.server) throw new Error(`环境 ${env} 下没有可用服务器，请检查 dpdeck.yaml 的 envs/servers`);
-      if (!profile.buildCommand) throw new Error('未生成构建命令，请配置 build.command');
+      if (!profile.server) throw new Error('该部署关系没有可用服务器，请到「部署关系」页检查');
+      if (!profile.buildCommand) throw new Error('未生成构建命令，请在模块里配置构建方式');
 
       // 快速探活，避免走到一半才失败
       if (profile.server.transport === 'local') {
@@ -94,28 +124,35 @@ export class DeployEngine {
       if (pre.code !== 0 || !stripAnsi(pre.stdout).includes('OK')) {
         throw new Error(`目标机不可达：${stripAnsi(pre.stderr).trim() || 'ssh 连接失败'}`);
       }
-      store.phaseDone(run, 'resolve', { detail: `${profile.server.name} · ${profile.remoteDir}` });
+      store.phaseDone(run, 'resolve', { detail: `${profile.server.label} · ${profile.remoteDir}` });
 
       // ---------- 2. 检出分支（worktree，不动工作区） ----------
       store.phaseStart(run, 'source');
-      const src = await ensureSource(profile.workspace, profile.branch, { onLine: onCmdLine('source') });
+      const isRepo = profile.workspace && fs.existsSync(path.join(profile.workspace, '.git'));
+      let src;
+      if (!isRepo) {
+        src = { dir: profile.moduleAbs, branch: '工作区', mode: 'direct', commit: '-' };
+        log('source', 'warn', '代码目录不是 git 仓库，跳过分支检出，直接使用当前目录');
+      } else {
+        src = await ensureSource(profile.workspace, profile.branch, { onLine: onCmdLine('source') });
+        log('source', 'ok', src.mode === 'worktree'
+          ? `已用独立 worktree 检出 ${src.branch} @ ${src.commit}（当前工作区未被切换）`
+          : `直接使用工作区当前分支 ${src.branch} @ ${src.commit}`);
+      }
       run.branch = src.branch;
       run.result.commit = src.commit;
-      log('source', 'ok', src.mode === 'worktree'
-        ? `已用独立 worktree 检出 ${src.branch} @ ${src.commit}（当前工作区未被切换）`
-        : `直接使用工作区当前分支 ${src.branch} @ ${src.commit}`);
       store.phaseDone(run, 'source', { detail: `${src.branch} @ ${src.commit}` });
 
-      const moduleDir = path.resolve(src.dir, profile.module);
-      const buildCwd = path.resolve(src.dir, profile.buildCwdRel || '.');
+      const moduleDir = src.mode === 'direct' ? profile.moduleAbs : path.resolve(src.dir, profile.module);
+      const buildCwd = src.mode === 'direct' ? profile.moduleAbs : path.resolve(src.dir, profile.buildCwdRel || '.');
 
       // ---------- 3. 打包 ----------
       store.phaseStart(run, 'build');
       const buildEnv = {
         ...process.env,
         ...(profile.variables || {}),
-        DPDECK_SERVICE: service,
-        DPDECK_ENV: env,
+        DPDECK_SERVICE: profile.service,
+        DPDECK_ENV: profile.env,
         DPDECK_BRANCH: src.branch,
         DPDECK_COMMIT: src.commit,
       };
@@ -124,8 +161,8 @@ export class DeployEngine {
       const buildCmd = template(profile.buildCommandRaw || profile.buildCommand, {
         branch: src.branch,
         commit: src.commit,
-        env,
-        service,
+        env: profile.env,
+        service: profile.service,
         module: profile.module,
       });
       profile.buildCommand = buildCmd;
@@ -189,7 +226,7 @@ export class DeployEngine {
       run.result.artifactBytes = up.size;
 
       // 附带文件（如启动脚本、配置文件）：先找模块目录，再找仓库根目录
-      const extras = Array.isArray(profile.raw?.extra) ? profile.raw.extra : [];
+      const extras = Array.isArray(profile.extra) ? profile.extra : [];
       for (const rel of extras) {
         const candidates = [path.resolve(moduleDir, rel), path.resolve(src.dir, rel)];
         const localExtra = candidates.find((p) => fs.existsSync(p));
@@ -211,8 +248,8 @@ export class DeployEngine {
       const command = [profile.script, profile.scriptArgs].filter(Boolean).join(' ').trim();
       const startEnv = {
         ...(profile.variables || {}),
-        DPDECK_SERVICE: service,
-        DPDECK_ENV: env,
+        DPDECK_SERVICE: profile.service,
+        DPDECK_ENV: profile.env,
         DPDECK_BRANCH: src.branch,
         DPDECK_COMMIT: src.commit,
         DPDECK_JAR: remoteFile,

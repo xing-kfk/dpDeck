@@ -1,13 +1,12 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { scanWorkspace } from './config.js';
+import { inspectPath, scanModules } from './config.js';
 import { gitInfo } from './git.js';
 import { Transport } from './transport.js';
 import { TERMINAL } from './runs.js';
 import { TOOLS } from '../mcp/tools.js';
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_SCRIPT = path.join(ROOT, 'mcp', 'dpdeck-mcp.js');
 
@@ -21,7 +20,7 @@ function json(res, code, body) {
   res.end(buf);
 }
 
-async function readBody(req, limit = 2 * 1024 * 1024) {
+async function readBody(req, limit = 4 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -49,6 +48,13 @@ async function readJson(req) {
   }
 }
 
+function absPath(input, base) {
+  const raw = String(input || '');
+  if (!raw) return '';
+  if (raw.startsWith('~')) return path.join(process.env.HOME || '', raw.slice(1));
+  return path.resolve(base || process.cwd(), raw);
+}
+
 export function createApi({ config, store, engine }) {
   return async function handle(req, res, url) {
     const { pathname, searchParams } = url;
@@ -64,10 +70,12 @@ export function createApi({ config, store, engine }) {
     }
 
     const parts = pathname.replace(/^\/api\//, '').split('/').filter(Boolean);
-    const [root, a, b] = parts;
+    const [root, id, action] = parts;
+    const m = req.method;
+    const base = config.data.workspace || process.cwd();
 
     try {
-      // ---------- 基础 ----------
+      /* ==================== 基础 ==================== */
       if (root === 'health') {
         return json(res, 200, {
           ok: true,
@@ -75,86 +83,189 @@ export function createApi({ config, store, engine }) {
           pid: process.pid,
           uptimeSec: Math.round(process.uptime()),
           configFile: config.file,
-          workspace: config.workspace,
-          workspaceExists: fs.existsSync(config.workspace),
+          legacyFile: config.legacyFile,
+          workspace: config.data.workspace,
           configError: config.error,
           active: engine.active.size,
         }), true;
       }
 
       if (root === 'bundle') {
-        const info = await gitInfo(config.workspace);
         return json(res, 200, {
           version: VERSION,
           config: config.view(),
-          git: info,
           runs: store.list({ limit: 40 }),
           history: store.recentHistory(30),
-          mcp: { script: MCP_SCRIPT, tools: TOOLS.map((t) => ({ name: t.name, description: t.description })) },
+          mcp: { script: MCP_SCRIPT, tools: TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description })) },
           serverTime: new Date().toISOString(),
         }), true;
       }
 
-      if (root === 'mcp') {
-        return json(res, 200, { script: MCP_SCRIPT, tools: TOOLS }), true;
-      }
+      /* ==================== 配置读取 ==================== */
+      if (root === 'config' && !id && m === 'GET') return json(res, 200, config.view()), true;
 
-      // ---------- 配置 ----------
-      if (root === 'config' && req.method === 'GET') {
-        return json(res, 200, config.view()), true;
+      /* ==================== 原始 JSON（高级编辑） ==================== */
+      if (root === 'config' && id === 'raw') {
+        if (m === 'GET') return json(res, 200, { text: config.rawJson(), file: config.file }), true;
+        if (m === 'PUT') {
+          const body = await readJson(req);
+          if (typeof body.text !== 'string') return json(res, 400, { error: '需要 text 字段' }), true;
+          const file = config.saveRawJson(body.text);
+          return json(res, 200, { ok: true, file, config: config.view() }), true;
+        }
       }
-      if (root === 'config' && req.method === 'PUT') {
-        const body = await readJson(req);
-        if (typeof body.text !== 'string') return json(res, 400, { error: '需要 text 字段' }), true;
-        config.saveRaw(body.text);
-        return json(res, 200, { ok: true, config: config.view() }), true;
-      }
-      if (root === 'config' && a === 'reload') {
+      if (root === 'config' && id === 'reload') {
         config.load();
         return json(res, 200, { ok: true, config: config.view() }), true;
       }
+
+      /* ==================== 服务器 ==================== */
+      if (root === 'servers') {
+        if (!id && m === 'GET') return json(res, 200, { servers: config.view().servers }), true;
+        if (!id && m === 'POST') {
+          const body = await readJson(req);
+          const srv = config.upsertServer(body);
+          return json(res, 200, { ok: true, server: srv, config: config.view() }), true;
+        }
+        if (id && m === 'PUT') {
+          const body = await readJson(req);
+          const srv = config.upsertServer({ ...body, id });
+          return json(res, 200, { ok: true, server: srv, config: config.view() }), true;
+        }
+        if (id && m === 'DELETE') {
+          const r = config.deleteServer(id);
+          return json(res, 200, { ok: true, ...r, config: config.view() }), true;
+        }
+        if (id && m === 'GET' && !action) {
+          const srv = config.server(id);
+          if (!srv) return json(res, 404, { error: '服务器不存在' }), true;
+          return json(res, 200, { server: srv }), true;
+        }
+        if (id && (action === 'probe' || action === 'test')) {
+          const srv = config.server(id);
+          if (!srv) return json(res, 404, { error: '服务器不存在' }), true;
+          const probe = await new Transport(config.resolveServer(srv)).probe();
+          return json(res, 200, { name: srv.name, label: srv.label || srv.name, ...probe }), true;
+        }
+      }
+
+      /* ==================== 模块 ==================== */
+      if (root === 'modules') {
+        if (!id && m === 'GET') return json(res, 200, { modules: config.view().modules }), true;
+        if (!id && m === 'POST') {
+          const body = await readJson(req);
+          const mod = config.upsertModule(body);
+          return json(res, 200, { ok: true, module: mod, config: config.view() }), true;
+        }
+        if (id === 'inspect' && m === 'POST') {
+          const body = await readJson(req);
+          const abs = absPath(body.path, base);
+          return json(res, 200, { ...inspectPath(abs), absPath: abs }), true;
+        }
+        if (id && m === 'PUT') {
+          const body = await readJson(req);
+          const mod = config.upsertModule({ ...body, id });
+          return json(res, 200, { ok: true, module: mod, config: config.view() }), true;
+        }
+        if (id && m === 'DELETE') {
+          const r = config.deleteModule(id);
+          return json(res, 200, { ok: true, ...r, config: config.view() }), true;
+        }
+        if (id && action === 'branches') {
+          const mod = config.module(id);
+          if (!mod) return json(res, 404, { error: '模块不存在' }), true;
+          const { repoRoot } = config.moduleResolved(mod);
+          if (!repoRoot) return json(res, 200, { branches: [], current: null, error: '不是 git 仓库' }), true;
+          const g = await gitInfo(repoRoot);
+          return json(res, 200, { branches: g.branches, current: g.current, repoRoot, dirty: g.dirty }), true;
+        }
+      }
+
+      /* ==================== 部署关系 ==================== */
+      if (root === 'targets') {
+        if (!id && m === 'GET') return json(res, 200, { targets: config.view().targets }), true;
+        if (!id && m === 'POST') {
+          const body = await readJson(req);
+          const tgt = config.upsertTarget(body);
+          return json(res, 200, { ok: true, target: tgt, config: config.view() }), true;
+        }
+        if (id === 'bulk' && m === 'POST') {
+          const body = await readJson(req);
+          const r = config.bulkTargets(body);
+          return json(res, 200, { ok: true, ...r, config: config.view() }), true;
+        }
+        if (id && m === 'PUT') {
+          const body = await readJson(req);
+          const tgt = config.upsertTarget({ ...body, id });
+          return json(res, 200, { ok: true, target: tgt, config: config.view() }), true;
+        }
+        if (id && m === 'DELETE') {
+          const r = config.deleteTarget(id);
+          return json(res, 200, { ok: true, ...r, config: config.view() }), true;
+        }
+        if (id && action === 'preview') {
+          try {
+            const p = config.resolveTarget(id);
+            return json(res, 200, {
+              ok: true,
+              remoteDir: p.remoteDir,
+              script: p.script,
+              buildCommand: p.buildCommand,
+              log: p.log,
+              warnings: p.warnings,
+              server: p.server ? p.server.label : null,
+              moduleDir: p.moduleDir,
+            }), true;
+          } catch (e) {
+            return json(res, 200, { ok: false, error: e.message }), true;
+          }
+        }
+      }
+
+      /* ==================== 扫描 / git ==================== */
       if (root === 'scan') {
-        const res1 = scanWorkspace(config.workspace);
-        const known = new Set(Object.keys(config.services));
-        res1.modules = res1.modules.map((m) => ({ ...m, imported: known.has(m.artifactId) }));
-        return json(res, 200, res1), true;
+        const abs = absPath(searchParams.get('path') || '', base) || base;
+        const r = scanModules(abs);
+        const existing = new Set(config.data.modules.map((x) => x.path));
+        r.modules = r.modules.map((mm) => ({ ...mm, imported: existing.has(mm.path) }));
+        return json(res, 200, r), true;
       }
 
-      // ---------- git ----------
       if (root === 'git') {
-        return json(res, 200, await gitInfo(config.workspace)), true;
+        const abs = absPath(searchParams.get('path') || '', base) || base;
+        return json(res, 200, await gitInfo(abs)), true;
       }
 
-      // ---------- 部署 ----------
-      if (root === 'deploy' && req.method === 'POST') {
+      /* ==================== 部署 ==================== */
+      if (root === 'deploy' && m === 'POST') {
         const body = await readJson(req);
-        const services = Array.isArray(body.services) ? body.services : body.service ? [body.service] : [];
-        const env = body.env;
-        if (!services.length) return json(res, 400, { error: 'services 不能为空' }), true;
-        if (!env) return json(res, 400, { error: 'env 不能为空' }), true;
+        const targets = Array.isArray(body.targets)
+          ? body.targets
+          : Array.isArray(body.targetIds)
+            ? body.targetIds
+            : [];
+        if (!targets.length) return json(res, 400, { error: 'targets 不能为空' }), true;
         const out = await engine.deployBatch({
-          services,
-          env,
+          targets,
           branch: body.branch && body.branch !== 'auto' ? body.branch : undefined,
           mode: body.mode === 'build' ? 'build' : 'deploy',
           concurrency: body.concurrency,
           note: body.note,
         });
-        const runs = out.runIds.map((id) => store.public(store.get(id)));
+        const runs = out.runIds.map((rid) => store.public(store.get(rid)));
         return json(res, 200, { ...out, runs }), true;
       }
 
-      if (root === 'runs' && !a) {
+      if (root === 'runs' && !id) {
         return json(res, 200, { runs: store.list({ limit: Number(searchParams.get('limit') || 40) }) }), true;
       }
 
-      if (root === 'runs' && a) {
-        const run = store.get(a);
+      if (root === 'runs' && id) {
+        const run = store.get(id);
         if (!run) return json(res, 404, { error: 'run 不存在' }), true;
+        if (!action) return json(res, 200, { ...store.public(run), result: run.result, tail: run.log.slice(-200) }), true;
 
-        if (!b) return json(res, 200, { ...store.public(run), result: run.result, tail: run.log.slice(-200) }), true;
-
-        if (b === 'log') {
+        if (action === 'log') {
           const phase = searchParams.get('phase');
           const lines = Number(searchParams.get('lines') || 0);
           let logs = run.log;
@@ -167,47 +278,27 @@ export function createApi({ config, store, engine }) {
             text: logs.map((l) => l.text).join('\n'),
           }), true;
         }
-
-        if (b === 'cancel') {
-          const ok = engine.cancel(a);
-          return json(res, 200, { ok }), true;
-        }
-
-        if (b === 'stream') {
-          return streamRun(res, run, store), true;
-        }
+        if (action === 'cancel') return json(res, 200, { ok: engine.cancel(id) }), true;
+        if (action === 'stream') return streamRun(res, run, store), true;
       }
 
-      if (root === 'wait' && req.method === 'POST') {
+      if (root === 'wait' && m === 'POST') {
         const body = await readJson(req);
         const ids = body.runIds || (body.runId ? [body.runId] : []);
-        const timeoutSec = Number(body.timeoutSec || 300);
-        const out = await waitRuns(store, ids, timeoutSec);
-        return json(res, 200, out), true;
+        return json(res, 200, await waitRuns(store, ids, Number(body.timeoutSec || 300))), true;
       }
 
       if (root === 'history') {
         return json(res, 200, { history: store.recentHistory(Number(searchParams.get('limit') || 40)) }), true;
       }
 
-      // ---------- 服务器 ----------
-      if (root === 'servers') {
-        if (!a) {
-          const list = Object.keys(config.servers).map((n) => {
-            const s = config.resolveServer(n);
-            return { name: n, label: s.label, transport: s.transport, host: s.host, port: s.port, user: s.user, baseDir: s.baseDir };
-          });
-          return json(res, 200, { servers: list }), true;
-        }
-        const server = config.resolveServer(a);
-        if (!server) return json(res, 404, { error: `服务器不存在: ${a}` }), true;
-        if (b === 'probe') return json(res, 200, await new Transport(server).probe()), true;
-        return json(res, 200, server), true;
+      if (root === 'mcp') {
+        return json(res, 200, { script: MCP_SCRIPT, url: 'http://127.0.0.1:7788', tools: TOOLS }), true;
       }
 
       return json(res, 404, { error: `未知接口 ${pathname}` }), true;
     } catch (e) {
-      return json(res, 500, { error: e.message }), true;
+      return json(res, 400, { error: e.message }), true;
     }
   };
 }
@@ -219,12 +310,7 @@ function streamRun(res, run, store) {
     connection: 'keep-alive',
     'x-accel-buffering': 'no',
   });
-
-  const send = (event, data) => {
-    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-  };
-
-  // 回放已有日志 + 当前状态，保证「刷新页面不丢日志」
+  const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   send('snapshot', { run: store.public(run), log: run.log.slice(-300) });
   if (TERMINAL.has(run.status)) {
     send('run', { run: store.public(run) });
@@ -245,7 +331,6 @@ function streamRun(res, run, store) {
       /* ignore */
     }
   }, 15000);
-
   const close = () => {
     clearInterval(hb);
     unsub();
@@ -260,8 +345,7 @@ function streamRun(res, run, store) {
 
 async function waitRuns(store, ids, timeoutSec) {
   const deadline = Date.now() + timeoutSec * 1000;
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
+  for (;;) {
     const runs = ids.map((id) => store.get(id)).filter(Boolean);
     if (runs.every((r) => TERMINAL.has(r.status))) {
       return {
@@ -269,11 +353,14 @@ async function waitRuns(store, ids, timeoutSec) {
         runs: runs.map((r) => ({
           id: r.id,
           service: r.service,
+          label: r.label,
+          env: r.env,
           status: r.status,
           summary: r.result?.summary || null,
           error: r.error,
           pid: r.result?.pid || null,
           branch: r.branch,
+          remoteDir: r.result?.remoteDir || null,
           durationMs: r.durationMs,
         })),
       };
@@ -284,6 +371,7 @@ async function waitRuns(store, ids, timeoutSec) {
         runs: runs.map((r) => ({
           id: r.id,
           service: r.service,
+          label: r.label,
           status: r.status,
           phase: r.phase,
           summary: r.result?.summary || null,
