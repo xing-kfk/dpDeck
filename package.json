@@ -1,0 +1,23 @@
+{
+  "name": "dpdeck",
+  "version": "0.1.0",
+  "private": true,
+  "description": "dpDeck · 多模块自动打包部署控制台（Web + MCP）",
+  "type": "module",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "bin": {
+    "dpdeck": "server.js",
+    "dpdeck-mcp": "mcp/dpdeck-mcp.js"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js --port 7788",
+    "mcp": "node mcp/dpdeck-mcp.js",
+    "demo": "node demo/setup-demo.mjs && node server.js --config demo/dpdeck.demo.yaml --port 7789",
+    "test": "node test/e2e.mjs && node test/mcp-test.mjs"
+  },
+  "dependencies": {},
+  "license": "MIT"
+}

@@ -1,0 +1,402 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { exec, fmtMs, stripAnsi } from './util.js';
+import { Transport } from './transport.js';
+import { ensureSource, gitInfo } from './git.js';
+import { findArtifact, template } from './config.js';
+
+export class DeployEngine {
+  constructor({ config, store }) {
+    this.config = config;
+    this.store = store;
+    this.active = new Map(); // runId -> {abort, tail}
+  }
+
+  async deployBatch({ services, env, branch, mode = 'deploy', concurrency = 3, note } = {}) {
+    const list = (services || []).filter(Boolean);
+    if (!list.length) throw new Error('未选择要部署的服务');
+    const groupId = `g${Date.now().toString(36)}`;
+    const runs = list.map((service) => {
+      let meta = { service, env, mode, note, groupId };
+      try {
+        const p = this.config.resolveProfile(service, env, { branch });
+        meta.label = p.label;
+        meta.envLabel = p.envLabel;
+        meta.branch = p.branch;
+      } catch (e) {
+        meta.label = service;
+        meta.envLabel = env;
+        meta.error = e.message;
+      }
+      const run = this.store.create(meta);
+      return { run, profileError: meta.error };
+    });
+
+    const limit = Math.max(1, Math.min(6, Number(concurrency) || 3));
+    const queue = [...runs];
+    const workers = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+      while (queue.length) {
+        const item = queue.shift();
+        if (item.profileError) {
+          this.store.log(item.run, 'resolve', 'error', item.profileError);
+          this.store.finish(item.run, 'failed', {}, item.profileError);
+          continue;
+        }
+        await this.runOne(item.run, { service: item.run.service, env, branch, mode });
+      }
+    });
+    await Promise.all(workers);
+    return { groupId, runIds: runs.map((r) => r.run.id) };
+  }
+
+  cancel(runId) {
+    const h = this.active.get(runId);
+    if (!h) return false;
+    h.abort?.abort();
+    h.tail?.stop?.();
+    return true;
+  }
+
+  async runOne(run, { service, env, branch, mode }) {
+    const store = this.store;
+    const abort = new AbortController();
+    const handle = { abort, tail: null };
+    this.active.set(run.id, handle);
+    const signal = abort.signal;
+    let profile = null;
+    let transport = null;
+
+    const log = (phase, level, text) => store.log(run, phase, level, text);
+    const onCmdLine = (phase) => (stream, line) => log(phase, stream === 'stderr' ? 'warn' : 'out', stripAnsi(line));
+
+    try {
+      // ---------- 1. 解析配置 ----------
+      store.phaseStart(run, 'resolve');
+      profile = this.config.resolveProfile(service, env, { branch });
+      run.label = profile.label;
+      run.envLabel = profile.envLabel;
+      run.branch = profile.branch;
+      transport = new Transport(profile.server || { transport: 'local', name: 'local', baseDir: '.' });
+
+      log('resolve', 'info', `服务 ${profile.label} (${service}) · 环境 ${profile.envLabel}`);
+      log('resolve', 'info', `模块 ${profile.module} · 分支 ${profile.branch === 'auto' ? `auto(当前分支)` : profile.branch}`);
+      if (profile.server) log('resolve', 'info', `目标机 ${profile.server.name} (${profile.server.transport}://${profile.server.user}@${profile.server.host}:${profile.server.port}) · 目录 ${profile.remoteDir}`);
+      log('resolve', 'info', `构建命令 ${profile.buildCommand}`);
+      for (const w of profile.warnings) log('resolve', 'warn', `⚠ ${w}`);
+      if (!profile.server) throw new Error(`环境 ${env} 下没有可用服务器，请检查 dpdeck.yaml 的 envs/servers`);
+      if (!profile.buildCommand) throw new Error('未生成构建命令，请配置 build.command');
+
+      // 快速探活，避免走到一半才失败
+      if (profile.server.transport === 'local') {
+        fs.mkdirSync(profile.server.baseDir, { recursive: true });
+      }
+      const pre = await transport.run('echo DPDECK_PREFLIGHT_OK', { signal });
+      if (pre.code !== 0 || !stripAnsi(pre.stdout).includes('OK')) {
+        throw new Error(`目标机不可达：${stripAnsi(pre.stderr).trim() || 'ssh 连接失败'}`);
+      }
+      store.phaseDone(run, 'resolve', { detail: `${profile.server.name} · ${profile.remoteDir}` });
+
+      // ---------- 2. 检出分支（worktree，不动工作区） ----------
+      store.phaseStart(run, 'source');
+      const src = await ensureSource(profile.workspace, profile.branch, { onLine: onCmdLine('source') });
+      run.branch = src.branch;
+      run.result.commit = src.commit;
+      log('source', 'ok', src.mode === 'worktree'
+        ? `已用独立 worktree 检出 ${src.branch} @ ${src.commit}（当前工作区未被切换）`
+        : `直接使用工作区当前分支 ${src.branch} @ ${src.commit}`);
+      store.phaseDone(run, 'source', { detail: `${src.branch} @ ${src.commit}` });
+
+      const moduleDir = path.resolve(src.dir, profile.module);
+      const buildCwd = path.resolve(src.dir, profile.buildCwdRel || '.');
+
+      // ---------- 3. 打包 ----------
+      store.phaseStart(run, 'build');
+      const buildEnv = {
+        ...process.env,
+        ...(profile.variables || {}),
+        DPDECK_SERVICE: service,
+        DPDECK_ENV: env,
+        DPDECK_BRANCH: src.branch,
+        DPDECK_COMMIT: src.commit,
+      };
+      const buildStarted = Date.now();
+      // 构建命令里的 {branch}/{commit} 用真实检出到的分支重新渲染
+      const buildCmd = template(profile.buildCommandRaw || profile.buildCommand, {
+        branch: src.branch,
+        commit: src.commit,
+        env,
+        service,
+        module: profile.module,
+      });
+      profile.buildCommand = buildCmd;
+      log('build', 'info', `执行: ${buildCmd}`);
+      const b = await exec('bash', ['-lc', buildCmd], {
+        cwd: buildCwd,
+        env: buildEnv,
+        onLine: onCmdLine('build'),
+        signal,
+      });
+      if (signal.aborted) throw new Error('已取消');
+      if (b.code !== 0) {
+        const tail = stripAnsi(b.stdout + '\n' + b.stderr).split('\n').filter(Boolean).slice(-15);
+        throw new Error(`构建失败（exit ${b.code}）：${tail.slice(-3).join(' | ')}`);
+      }
+      const buildMs = Date.now() - buildStarted;
+      log('build', 'ok', `构建完成，用时 ${fmtMs(buildMs)}`);
+      store.phaseDone(run, 'build', { detail: fmtMs(buildMs) });
+
+      // ---------- 4. 校验产物 ----------
+      store.phaseStart(run, 'artifact');
+      const artifact = findArtifact(moduleDir, profile.artifactPattern);
+      if (!artifact) throw new Error(`没有找到构建产物（${profile.module}/${profile.artifactPattern}），请检查 artifact 配置或打包是否跳过`);
+      const size = fs.statSync(artifact).size;
+      const artifactName = path.basename(artifact);
+      run.result.artifactName = artifactName;
+      run.result.artifactPath = artifact;
+      log('artifact', 'ok', `产物 ${artifactName} · ${(size / 1048576).toFixed(2)}MB`);
+      store.phaseDone(run, 'artifact', { detail: artifactName });
+
+      if (mode === 'build') {
+        store.phaseSkip(run, 'upload', '仅打包模式');
+        store.phaseSkip(run, 'start', '仅打包模式');
+        store.phaseSkip(run, 'watch', '仅打包模式');
+        return store.finish(run, 'success', {
+          summary: `打包成功：${artifactName}（${src.branch} @ ${src.commit}，${fmtMs(buildMs)}）`,
+          buildMs,
+        });
+      }
+
+      // ---------- 5. 上传 ----------
+      store.phaseStart(run, 'upload');
+      const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+      const remoteDir = profile.remoteDir;
+      const remoteFile = profile.layout === 'timestamped'
+        ? path.posix.join(remoteDir, 'releases', stamp, artifactName)
+        : path.posix.join(remoteDir, artifactName);
+
+      if (profile.layout !== 'timestamped') {
+        const exists = await transport.exists(remoteFile);
+        if (exists) {
+          const backup = path.posix.join(remoteDir, '.backup', `${artifactName}.${stamp}`);
+          await transport.run(`mkdir -p ${sh(backup.replace(/\/[^/]+$/, ''))} && cp -f ${sh(remoteFile)} ${sh(backup)} 2>/dev/null || true`, { signal });
+          log('upload', 'info', `已备份旧包 → ${backup}`);
+        }
+      }
+
+      const up = await transport.upload(artifact, remoteFile, { signal, onLine: (lvl, t) => log('upload', lvl === 'warn' ? 'warn' : 'info', t) });
+      run.result.remoteFile = remoteFile;
+      run.result.remoteDir = remoteDir;
+      run.result.artifactBytes = up.size;
+
+      // 附带文件（如启动脚本、配置文件）：先找模块目录，再找仓库根目录
+      const extras = Array.isArray(profile.raw?.extra) ? profile.raw.extra : [];
+      for (const rel of extras) {
+        const candidates = [path.resolve(moduleDir, rel), path.resolve(src.dir, rel)];
+        const localExtra = candidates.find((p) => fs.existsSync(p));
+        if (!localExtra) {
+          log('upload', 'warn', `附带文件不存在，跳过：${rel}`);
+          continue;
+        }
+        const target = path.posix.join(remoteDir, path.basename(rel));
+        await transport.upload(localExtra, target, { signal });
+        if (path.basename(rel) === path.basename(profile.script)) {
+          await transport.run(`chmod +x ${sh(target)} 2>/dev/null || true`, { signal });
+        }
+        log('upload', 'info', `附带文件 → ${target}`);
+      }
+      store.phaseDone(run, 'upload', { detail: `${remoteFile} (${(up.size / 1048576).toFixed(1)}MB)` });
+
+      // ---------- 6. 启动 ----------
+      store.phaseStart(run, 'start');
+      const command = [profile.script, profile.scriptArgs].filter(Boolean).join(' ').trim();
+      const startEnv = {
+        ...(profile.variables || {}),
+        DPDECK_SERVICE: service,
+        DPDECK_ENV: env,
+        DPDECK_BRANCH: src.branch,
+        DPDECK_COMMIT: src.commit,
+        DPDECK_JAR: remoteFile,
+        DPDECK_ARTIFACT: artifactName,
+        DPDECK_REMOTE_DIR: remoteDir,
+        DPDECK_PORT: profile.port || '',
+      };
+      log('start', 'info', `执行 ${command}（工作目录 ${remoteDir}）`);
+      const st = await transport.start(remoteDir, command, {
+        env: startEnv,
+        signal,
+        bootLog: path.posix.join(remoteDir, 'logs', 'boot.out'),
+      });
+      // 启动脚本若写了 logs/app.pid，优先用它（比 $! 更准）
+      const pidFromFile = await transport.readPidFile(path.posix.join(remoteDir, 'logs', 'app.pid'));
+      const pid = pidFromFile || st.pid;
+      run.result.pid = pid;
+      log('start', 'ok', pid ? `已拉起进程 pid=${pid}` : `启动命令已下发（未取到 pid）`);
+      store.phaseDone(run, 'start', { detail: pid ? `pid ${pid}` : '已下发' });
+
+      // ---------- 7. 日志看护：日志没问题就关闭日志流 ----------
+      store.phaseStart(run, 'watch');
+      const logPath = profile.log.path.startsWith('/')
+        ? profile.log.path
+        : path.posix.join(remoteDir, profile.log.path);
+      log('watch', 'info', `跟踪日志 ${logPath} · 成功判定 /${profile.log.success}/ · 超时 ${profile.log.timeoutSec}s`);
+      run.result.logPath = logPath;
+
+      const watch = await this.watchStartup({
+        transport,
+        run,
+        logPath,
+        profile,
+        signal,
+        pid,
+        handle,
+      });
+
+      if (watch.status === 'success') {
+        store.phaseDone(run, 'watch', { detail: '启动信号匹配，日志流已关闭' });
+        const dur = Date.now() - new Date(run.startedAt).getTime();
+        return store.finish(run, 'success', {
+          summary: `${watch.matched || '命中启动标志'}，日志流已关闭，总耗时 ${fmtMs(dur)}`,
+          matched: watch.matched,
+          buildMs,
+          logClosed: true,
+        });
+      }
+      if (watch.status === 'timeout') {
+        throw new Error(`启动超时：${profile.log.timeoutSec}s 内未出现成功标志（最后一行：${watch.lastLine || '无'}）`);
+      }
+      throw new Error(`启动失败：${watch.failure || watch.lastLine || '日志出现异常'}`);
+    } catch (e) {
+      const msg = e?.message || String(e);
+      store.log(run, run.phase, 'error', `✖ ${msg}`);
+      const status = abort.signal.aborted ? 'canceled' : /超时/.test(msg) ? 'timeout' : 'failed';
+      const lastLines = run.log.slice(-25).map((l) => l.text);
+      store.finish(run, status, { summary: msg, tail: lastLines, pid: run.result.pid || null }, msg);
+    } finally {
+      handle.tail?.stop?.();
+      this.active.delete(run.id);
+    }
+  }
+
+  /**
+   * 启动看护：tail 日志 → 命中成功标志则（可选）再观察 graceSec → 关闭日志流
+   */
+  async watchStartup({ transport, run, logPath, profile, signal, pid, handle }) {
+    const store = this.store;
+    const { success, failure, timeoutSec, graceSec, tailLines } = profile.log;
+    let successRe = null;
+    let failureRe = null;
+    try {
+      successRe = new RegExp(success, 'i');
+    } catch {
+      throw new Error(`log.success 正则非法: ${success}`);
+    }
+    try {
+      failureRe = failure ? new RegExp(failure, 'i') : null;
+    } catch {
+      failureRe = null;
+    }
+
+    let resolveDone;
+    const donePromise = new Promise((r) => (resolveDone = r));
+    let settled = false;
+    let state = 'watching'; // watching → grace → done
+    let matchedText = null;
+    let failureText = null;
+    let lastLine = null;
+    let graceTimer = null;
+
+    const settle = (status) => {
+      if (settled) return;
+      settled = true;
+      resolveDone(status);
+    };
+
+    const tail = transport.tail(logPath, {
+      lines: tailLines,
+      follow: true,
+      onLine: (lvl, line) => {
+        lastLine = line;
+        store.log(run, 'watch', lvl === 'warn' ? 'warn' : 'log', line);
+        if (state === 'done') return;
+        if (failureRe && failureRe.test(line)) {
+          failureText = line;
+          state = 'done';
+          settle('failed');
+          return;
+        }
+        if (state === 'watching' && successRe.test(line)) {
+          matchedText = line.trim();
+          if (graceSec > 0) {
+            state = 'grace';
+            store.log(run, 'watch', 'info', `✓ 命中启动标志，继续观察 ${graceSec}s，确认不会起来又崩…`);
+            graceTimer = setTimeout(() => {
+              state = 'done';
+              settle('success');
+            }, graceSec * 1000);
+          } else {
+            state = 'done';
+            settle('success');
+          }
+        }
+      },
+    });
+    handle.tail = tail;
+
+    const timeoutMs = Math.max(5, timeoutSec) * 1000;
+    const timer = setTimeout(() => {
+      if (state === 'grace') return; // 已启动，等观察期结束
+      state = 'done';
+      settle('timeout');
+    }, timeoutMs);
+
+    // 进程存活看护：匹配成功前进程就没了 → 提前判失败
+    const aliveTimer = setInterval(async () => {
+      if (settled || state !== 'watching' || !pid) return;
+      try {
+        const r = await transport.run(`kill -0 ${Number(pid)} 2>/dev/null && echo ALIVE || echo DEAD`);
+        if (stripAnsi(r.stdout).includes('DEAD')) {
+          state = 'done';
+          settle('dead');
+        }
+      } catch {
+        /* 忽略探测失败 */
+      }
+    }, 5000);
+
+    const onAbort = () => {
+      state = 'done';
+      settle('canceled');
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    const status = await donePromise;
+    clearTimeout(timer);
+    clearInterval(aliveTimer);
+    if (graceTimer) clearTimeout(graceTimer);
+    signal.removeEventListener('abort', onAbort);
+
+    // 关闭日志流 —— 需求里的「日志没问题就关闭日志流」
+    tail.stop();
+    handle.tail = null;
+
+    if (status === 'success') {
+      store.log(run, 'watch', 'ok', `✓ 日志流已关闭（命中启动标志，观察 ${graceSec}s 无异常）`);
+      return { status: 'success', matched: matchedText };
+    }
+    if (status === 'dead') {
+      // 进程已退出，抓一次完整日志尾部帮助排查
+      const r = await transport.run(`tail -n 60 ${sh(logPath)} 2>/dev/null || true`);
+      const text = stripAnsi(r.stdout);
+      if (text) store.log(run, 'watch', 'error', text);
+      return { status: 'failed', failure: `进程 pid=${pid} 已退出`, lastLine };
+    }
+    store.log(run, 'watch', 'warn', `日志流已关闭（${status}）`);
+    return { status, failure: failureText, matched: matchedText, lastLine };
+  }
+}
+
+function sh(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+export { gitInfo };

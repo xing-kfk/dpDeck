@@ -1,0 +1,129 @@
+# ============================================================
+# dpDeck 配置示例（贴近真实后台单体仓库场景）
+#
+# 设计原则：一个服务只写一次；环境之间的差异只在 envs 下写差异字段。
+# 分支不用一个一个配：envs.<env>.branch 决定这个环境默认从哪个分支打包，
+# 部署时还可以在界面上临时改分支 → dpDeck 会用独立 git worktree 检出，
+# 完全不动你正在写的工作区。
+# ============================================================
+version: 1
+
+workspace: ~/code/backend          # 单仓根目录（PD 里所有模块都在这一个 git repo 里）
+
+defaults:
+  build:
+    tool: maven
+    args: ["-DskipTests", "-Dmaven.javadoc.skip=true"]
+  deploy:
+    script: ./bin/start.sh         # 远端启动脚本（相对 remoteDir，可用 extra 从仓库上传）
+    artifact: target/*.jar
+    keepReleases: 5                # 保留最近 5 个备份
+    layout: fixed                  # fixed=固定 jar 路径（老脚本兼容）；timestamped=按时间戳放 releases/
+  log:
+    path: logs/app.log
+    # 命中 success 就认为启动成功（Spring Boot 两种常见形态都覆盖）
+    success: "Started .* in [0-9.]+ seconds|JVM running for|Application is now running"
+    # 命中 failure 立刻判失败，不用等到超时
+    failure: "APPLICATION FAILED TO START|BindException|Address already in use|OutOfMemoryError|Exception in thread \"main\""
+    timeoutSec: 180                # 最多看护 3 分钟
+    graceSec: 10                   # 命中成功后继续观察 10s，防止「起来又崩」
+    tailLines: 300                 # 从日志尾部回溯 300 行（含启动前内容）
+
+servers:
+  test-01:
+    label: 测试环境-01
+    host: 10.10.1.11
+    port: 22
+    user: deploy
+    key: ~/.ssh/id_rsa
+    baseDir: /data/apps
+  test-02:
+    label: 测试环境-02
+    host: 10.10.1.12
+    user: deploy
+    key: ~/.ssh/id_ed25519
+    baseDir: /data/apps
+  pre-01:
+    label: 预发-01
+    host: 10.10.2.11
+    user: deploy
+    key: ~/.ssh/id_rsa
+    baseDir: /data/apps
+  prod-01:
+    label: 生产-01（经跳板机）
+    host: 172.20.0.11
+    user: deploy
+    key: ~/.ssh/id_rsa
+    baseDir: /opt/apps
+    # 走 ~/.ssh/config 里已经配好的跳板机，或直接在这里加 ssh 参数
+    sshOptions: ["ProxyJump=bastion.corp.local"]
+  prod-02:
+    label: 生产-02
+    host: 172.20.0.12
+    user: deploy
+    baseDir: /opt/apps
+    sshOptions: ["ProxyJump=bastion.corp.local"]
+
+envs:
+  test:
+    label: 测试环境
+    branch: develop                # 这个环境默认打包 develop
+    servers: [test-01, test-02]
+    variables:
+      SPRING_PROFILES_ACTIVE: test
+      JAVA_OPTS: "-Xms512m -Xmx1g"
+  pre:
+    label: 预发环境
+    branch: release/1.2
+    servers: [pre-01]
+    variables:
+      SPRING_PROFILES_ACTIVE: pre
+  prod:
+    label: 生产环境
+    branch: main
+    servers: [prod-01, prod-02]
+    variables:
+      SPRING_PROFILES_ACTIVE: prod
+      JAVA_OPTS: "-Xms2g -Xmx2g -XX:+UseG1GC"
+
+services:
+  user-service:
+    label: 用户服务
+    module: user/user-service        # Maven 模块路径（相对 workspace）
+    extra: [start.sh]               # 一起上传到 remoteDir 的文件
+    envs:
+      test:   { server: test-01, port: 8081 }
+      pre:    { port: 8081 }
+      prod:   { port: 8081, keepReleases: 10 }
+
+  order-service:
+    label: 订单服务
+    module: order/order-service
+    extra: [start.sh]
+    build:
+      args: ["-DskipTests", "-Pspring-boot-repackage"]
+    envs:
+      test:   { server: test-02, port: 8082 }
+      pre:    { port: 8082 }
+      prod:   { port: 8082 }
+
+  pay-service:
+    label: 支付服务
+    module: trade/pay-service
+    extra: [start.sh, conf/application-prod.yml]
+    envs:
+      test:   { port: 8083 }
+      pre:    { port: 8083 }
+      prod:   { port: 8083, remoteDir: /opt/apps/pay }
+
+  gateway:
+    label: 网关
+    module: gateway
+    # 自定义构建命令（比如要先跑代码生成）：{module} {branch} {service} {env} 会被替换
+    build:
+      tool: custom
+      command: "mvn -B -pl {module} -am clean package -DskipTests -P{env} && echo built-on-{branch}"
+    envs:
+      test:   { port: 8080 }
+      pre:    { port: 8080 }
+      prod:   { port: 8080 }

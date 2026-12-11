@@ -1,0 +1,12 @@
+node_modules/
+.dpdeck/
+demo/workspace/
+demo/hosts/
+demo/dpdeck.demo.yaml
+*.log
+.DS_Store
+
+# 编辑器 / 工具本地目录
+.idea/
+.workbuddy/
+chromeshot*.png

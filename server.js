@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { ConfigStore, findConfigFile } from './src/config.js';
+import { RunStore } from './src/runs.js';
+import { DeployEngine } from './src/deploy.js';
+import { createApi, VERSION } from './src/api.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.join(__dirname, 'public');
+
+function parseArgs(argv) {
+  const out = { port: 7788, host: '127.0.0.1', config: null, workspace: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--port' || a === '-p') out.port = Number(argv[++i]);
+    else if (a === '--host') out.host = argv[++i];
+    else if (a === '--config' || a === '-c') out.config = argv[++i];
+    else if (a === '--workspace' || a === '-w') out.workspace = argv[++i];
+    else if (a === '--help' || a === '-h') out.help = true;
+    else if (a === '--version' || a === '-v') out.version = true;
+  }
+  return out;
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+};
+
+function serveStatic(req, res, pathname) {
+  let rel = decodeURIComponent(pathname);
+  if (rel === '/' || rel === '') rel = '/index.html';
+  const file = path.normalize(path.join(PUBLIC_DIR, rel));
+  if (!file.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end('forbidden');
+    return;
+  }
+  const target = fs.existsSync(file) && fs.statSync(file).isFile() ? file : path.join(PUBLIC_DIR, 'index.html');
+  try {
+    const body = fs.readFileSync(target);
+    res.writeHead(200, {
+      'content-type': MIME[path.extname(target)] || 'application/octet-stream',
+      'content-length': body.length,
+      'cache-control': 'no-cache',
+    });
+    res.end(body);
+  } catch {
+    res.writeHead(404);
+    res.end('not found');
+  }
+}
+
+export function createServer({ config, store, engine }) {
+  const api = createApi({ config, store, engine });
+  return http.createServer(async (req, res) => {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    try {
+      if (url.pathname.startsWith('/api/')) {
+        const handled = await api(req, res, url);
+        if (!handled) {
+          res.writeHead(404, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: 'not found' }));
+        }
+        return;
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405);
+        res.end('method not allowed');
+        return;
+      }
+      serveStatic(req, res, url.pathname);
+    } catch (e) {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: e.message }));
+      }
+    }
+  });
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log(`dpDeck ${VERSION}
+
+用法: node server.js [--port 7788] [--host 127.0.0.1] [--config dpdeck.yaml] [--workspace /path/to/repo]
+
+环境变量: DPDECK_CONFIG 配置文件路径 / DPDECK_PORT 端口`);
+    process.exit(0);
+  }
+  if (args.version) {
+    console.log(VERSION);
+    process.exit(0);
+  }
+
+  const cwd = process.cwd();
+  const configFile = args.config || process.env.DPDECK_CONFIG || findConfigFile(cwd);
+  const config = new ConfigStore({ file: configFile, baseDir: cwd });
+  if (args.workspace) config.data.workspace = args.workspace;
+
+  const stateDir = path.join(os.homedir(), '.dpdeck', 'state', path.basename(config.workspace || cwd) || 'default');
+  fs.mkdirSync(stateDir, { recursive: true });
+  const store = new RunStore({ stateDir });
+  const engine = new DeployEngine({ config, store });
+
+  const server = createServer({ config, store, engine });
+  const port = Number(args.port || process.env.DPDECK_PORT || 7788);
+
+  server.on('error', (e) => {
+    if (e.code === 'EADDRINUSE') {
+      console.error(`\n  端口 ${port} 已被占用。换个端口：node server.js --port 7790\n`);
+      process.exit(1);
+    }
+    throw e;
+  });
+
+  server.listen(port, args.host, () => {
+    const url = `http://${args.host === '0.0.0.0' ? '127.0.0.1' : args.host}:${port}`;
+    try {
+      fs.writeFileSync(
+        path.join(os.homedir(), '.dpdeck', 'server.json'),
+        JSON.stringify({ url, port, pid: process.pid, configFile: config.file, workspace: config.workspace, version: VERSION, startedAt: new Date().toISOString() }, null, 2)
+      );
+    } catch {
+      /* ignore */
+    }
+    console.log(`
+  dpDeck ${VERSION}  ·  ${url}
+  ────────────────────────────────────────────
+  配置文件   ${config.file || '(未找到，使用内置模板)'}
+  工作区     ${config.workspace}${fs.existsSync(config.workspace) ? '' : '  ⚠ 目录不存在'}
+  服务数     ${Object.keys(config.services).length}    环境数 ${Object.keys(config.envs).length}
+  状态目录   ${stateDir}
+  ────────────────────────────────────────────
+  MCP:  node mcp/dpdeck-mcp.js   （stdio，可直接配到 Claude Code / Cursor / WorkBuddy）
+`);
+  });
+
+  const shutdown = () => {
+    console.log('\n  正在关闭…');
+    for (const id of engine.active.keys()) engine.cancel(id);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500);
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  main();
+}
+
+export { main };
