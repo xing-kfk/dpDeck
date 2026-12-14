@@ -293,7 +293,7 @@ export function startBatch(runIds, runs) {
  *   只收之后新建的 run，不会把开页前那半小时的旧卡又铺一遍）
  * 返回本轮新增的 run 列表（已存在的、被手动关掉的都跳过）。
  */
-export function restoreRuns(runs, { limit = 8, onlyRunning = false, since = 0 } = {}) {
+export function restoreRuns(runs, { limit = 30, onlyRunning = false, since = 0 } = {}) {
   // 首屏只看「还在跑」，跑多久都该接上；轮询/恢复历史才受 30 分钟窗口限制
   const cutoff = onlyRunning ? 0 : Date.now() - RESTORE_WINDOW_MS;
   const recent = (runs || [])
@@ -335,8 +335,9 @@ export function startRunWatcher(intervalMs = 5000) {
     if (document.hidden || watchBusy) return; // 后台标签页不打扰服务
     watchBusy = true;
     try {
-      const { runs } = await api('/api/runs?limit=20');
-      const added = restoreRuns(runs, { since });
+      // 一次要能装下一整批（13 个模块的批量部署不该只长出 8 张卡）
+      const { runs } = await api('/api/runs?limit=40');
+      const added = restoreRuns(runs, { since, limit: 30 });
       if (added.length) {
         const who = added.map((r) => `${r.label || r.service} @ ${r.envLabel || r.env || '-'}`).join('、');
         toast(`发现 ${added.length} 条外部发起的部署，已接入实时日志：${who}`, 'ok');
