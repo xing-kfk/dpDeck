@@ -38,10 +38,115 @@ export class RunStore {
     this.stateDir = stateDir;
     this.historyFile = stateDir ? path.join(stateDir, 'history.jsonl') : null;
     this.archiveDir = stateDir ? path.join(stateDir, 'runs') : null;
+    /** 在飞任务的流水账：提交就落盘，进程被强杀后重启能把它们标成「已中断」 */
+    this.inflightFile = stateDir ? path.join(stateDir, 'inflight.json') : null;
     if (this.stateDir) fs.mkdirSync(this.stateDir, { recursive: true });
     this.sweepStaleArchives();
+    // 上一次进程没来得及收尾的部署，先补成 interrupted，别让它们凭空消失
+    this.recoveredCount = this.recoverInflight();
     // 启动时清一次；之后每次部署结束再清（内部 10 分钟节流）
     this.pruneHistory({ force: true });
+  }
+
+  /* ==================== 在飞任务流水账 ==================== */
+
+  readInflight() {
+    if (!this.inflightFile || !fs.existsSync(this.inflightFile)) return {};
+    try {
+      return JSON.parse(fs.readFileSync(this.inflightFile, 'utf8')) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  writeInflight(all) {
+    if (!this.inflightFile) return;
+    try {
+      const keys = Object.keys(all);
+      if (!keys.length) {
+        if (fs.existsSync(this.inflightFile)) fs.unlinkSync(this.inflightFile);
+        return;
+      }
+      const tmp = `${this.inflightFile}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(all, null, 2));
+      fs.renameSync(tmp, this.inflightFile);
+    } catch {
+      /* 流水账写失败不影响部署 */
+    }
+  }
+
+  /** 记录一条正在跑的部署（提交/换阶段时调用） */
+  markInflight(run) {
+    if (!this.inflightFile || TERMINAL.has(run.status)) return;
+    const all = this.readInflight();
+    all[run.id] = {
+      id: run.id,
+      groupId: run.groupId,
+      service: run.service,
+      env: run.env,
+      branch: run.branch,
+      mode: run.mode,
+      status: run.status,
+      phase: run.phase,
+      targetId: run.result?.targetId || null,
+      createdAt: run.createdAt,
+      startedAt: run.startedAt,
+      updatedAt: nowIso(),
+    };
+    this.writeInflight(all);
+  }
+
+  /** 正常收尾：从流水账里摘掉 */
+  clearInflight(id) {
+    const all = this.readInflight();
+    if (!all[id]) return;
+    delete all[id];
+    this.writeInflight(all);
+  }
+
+  /**
+   * 启动时调用：流水账里还在的任务 = 进程在上次被强杀/重启时丢掉的，
+   * 补一条 interrupted 历史（含死在哪个阶段），这样「历史」里查得到。
+   */
+  recoverInflight() {
+    const all = this.readInflight();
+    const ids = Object.keys(all);
+    if (!ids.length) return 0;
+    let n = 0;
+    for (const id of ids) {
+      const rec = all[id] || {};
+      const phase = rec.phase || 'resolve';
+      const finishedAt = nowIso();
+      const startedAt = rec.startedAt || rec.createdAt || finishedAt;
+      try {
+        this.appendHistory({
+          id,
+          groupId: rec.groupId || id,
+          targetId: rec.targetId || null,
+          service: rec.service || id,
+          env: rec.env || null,
+          branch: rec.branch || null,
+          mode: rec.mode || 'deploy',
+          status: 'interrupted',
+          createdAt: rec.createdAt || startedAt,
+          finishedAt,
+          durationMs: Math.max(0, new Date(finishedAt) - new Date(startedAt)),
+          summary: `进程中断：停在「${phase}」阶段，服务重启/被结束，本次部署没有跑完`,
+          error: `部署进程中断（阶段 ${phase}）`,
+        });
+        n++;
+      } catch {
+        /* 单条失败不影响其它 */
+      }
+    }
+    this.writeInflight({});
+    return n;
+  }
+
+  /** 只写一条历史记录（不依赖内存中的 run） */
+  appendHistory(rec) {
+    if (!this.historyFile) return;
+    fs.appendFileSync(this.historyFile, `${JSON.stringify(rec)}\n`);
   }
 
   create(meta) {
@@ -71,6 +176,7 @@ export class RunStore {
     this.runs.set(id, run);
     this.order.push(id);
     this.trim();
+    this.markInflight(run);
     this.emit(id, { type: 'run', run: this.public(run) });
     return run;
   }
@@ -107,6 +213,7 @@ export class RunStore {
     run.phase = key;
     if (!run.startedAt) run.startedAt = p.startedAt;
     if (run.status === 'queued') run.status = 'running';
+    this.markInflight(run);
     this.emit(run.id, { type: 'phase', phase: p, status: run.status });
   }
 
@@ -164,6 +271,7 @@ export class RunStore {
     }
     this.emit(run.id, { type: 'run', run: this.public(run) });
     this.persist(run);
+    this.clearInflight(run.id);
     this.refreshArchive(run);
     this.pruneHistory();
   }
@@ -191,7 +299,7 @@ export class RunStore {
         summary: run.result?.summary || null,
         error: run.error || null,
       };
-      fs.appendFileSync(this.historyFile, `${JSON.stringify(rec)}\n`);
+      this.appendHistory(rec);
     } catch {
       /* 历史落盘失败不影响部署 */
     }

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store } from './src/store.js';
 import { sqliteAvailable, sqliteHint } from './src/db.js';
-import { RunStore } from './src/runs.js';
+import { RunStore, TERMINAL } from './src/runs.js';
 import { DeployEngine } from './src/deploy.js';
 import { createApi, VERSION } from './src/api.js';
 import { ensureLayout, layoutOf, resolveDataDir } from './src/paths.js';
@@ -156,6 +156,9 @@ async function main() {
   // 历史只留最近 N 天（默认 7）；DPDECK_HISTORY_DAYS=0 表示不清理
   const retentionDays = Number(process.env.DPDECK_HISTORY_DAYS ?? 7);
   const runs = new RunStore({ stateDir: layout.historyDir, retentionDays });
+  if (runs.recoveredCount) {
+    console.log(`\n  ⚠ 上次进程退出时还有 ${runs.recoveredCount} 条部署没跑完，已在「历史」里标为「已中断」`);
+  }
   const engine = new DeployEngine({ config, store: runs });
 
   const server = createServer({ config, store: runs, engine });
@@ -196,13 +199,33 @@ async function main() {
 
   const shutdown = () => {
     console.log('\n  正在关闭…');
-    for (const id of engine.active.keys()) engine.cancel(id);
+    for (const id of [...engine.active.keys()]) engine.cancel(id);
+    // 还没到终态的，一律标成「已中断」并落历史，别让它们重启后凭空消失
+    for (const [, run] of [...runs.runs]) {
+      if (TERMINAL.has(run.status)) continue;
+      try {
+        runs.finish(run, 'interrupted', {}, `服务关闭时该部署还在「${run.phase}」阶段，已中止`);
+      } catch {
+        /* 单条失败不影响退出 */
+      }
+    }
     config.close();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500);
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('SIGHUP', shutdown);
+  // 崩溃也要留下痕迹：不然只有“服务没了”，没有任何线索
+  process.on('unhandledRejection', (reason) => {
+    console.error(`\n  ✖ 未处理的 Promise 拒绝：${reason?.stack || reason}`);
+    console.error('  进程退出，交由 launchd/手动重启（在飞任务会被标成「已中断」）');
+  });
+  process.on('uncaughtException', (err) => {
+    console.error(`\n  ✖ 未捕获异常：${err?.stack || err}`);
+    process.exitCode = 1;
+    setTimeout(() => process.exit(1), 200);
+  });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

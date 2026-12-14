@@ -53,6 +53,7 @@ data/
   config/dpdeck.json      配置快照：导出的落点，也是库为空时的种子
   history/history.jsonl   部署历史摘要，一行一次（只保留最近 7 天）
   history/runs/<id>.json  部署详情存档（含日志，同样只留 7 天）
+  history/inflight.json   在飞任务流水账：提交即落盘，进程被强杀后重启会补一条「已中断」
   server.json             进程 url/port/pid（MCP 靠它找服务；按数据目录各一份，多实例不覆盖）
   secret.key              密码加密密钥（0600）
   worktrees/<仓库>-<hash>/<分支>  按分支打包的临时检出，用完就删

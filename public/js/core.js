@@ -71,6 +71,7 @@ export const STATUS_TEXT = {
   timeout: '超时',
   canceled: '已取消',
   skipped: '跳过',
+  interrupted: '已中断',
 };
 export const STATUS_CLASS = {
   queued: 'idle',
@@ -80,8 +81,9 @@ export const STATUS_CLASS = {
   timeout: 'warn',
   canceled: 'idle',
   skipped: 'idle',
+  interrupted: 'warn',
 };
-export const TERMINAL = new Set(['success', 'failed', 'timeout', 'canceled', 'skipped']);
+export const TERMINAL = new Set(['success', 'failed', 'timeout', 'canceled', 'skipped', 'interrupted']);
 
 /* ==================== 分组折叠（状态存 localStorage） ==================== */
 const COLLAPSE_KEY = 'dpdeck.collapsed';
