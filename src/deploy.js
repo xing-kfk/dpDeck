@@ -11,10 +11,10 @@ const shq = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
 
 /**
  * 远端放「dpDeck 自己的东西」的目录名（启动输出 .out + 日志流 pidfile）。
- * 特意用点开头 + dpdeck 前缀：业务自己的 logs/ 里可能有日志轮转、清理脚本，
- * 混进去容易被当成自家文件删掉或归档。
+ * 特意用 dpdeck 前缀而不是通用名：业务自己的 logs/ 里可能有日志轮转、清理脚本，
+ * 混进去容易被当成自家文件删掉或归档；也不用点开头的隐藏目录，方便直接 ls 看。
  */
-const DP_LOG_DIR = '.dpdeck';
+const DP_LOG_DIR = 'dpdeck';
 
 /**
  * 把刚打好的产物定格成一份快照。
@@ -443,15 +443,16 @@ export class DeployEngine {
       if (logSource === 'output') {
         logStreamFile = bootLog;
         logStreamExpect = path.posix.basename(profile.script || '') || '';
-        // 老版本把 out/pidfile 放在业务 logs/ 下：升级后顺手收一次，
-        // 否则上一次留下的常驻 tail 会继续往老文件写，白占一个进程
-        const legacyPid = path.posix.join(remoteDir, 'logs', `dpdeck-${svc}.launcher.pid`);
-        const legacyOut = path.posix.join(remoteDir, 'logs', `dpdeck-${svc}.out`);
-        const legacyStopped = await transport
-          .stopLogStream(legacyPid, { signal, expect: logStreamExpect })
-          .catch(() => false);
-        await transport.run(`rm -f ${shq(legacyPid)} ${shq(legacyOut)} 2>/dev/null || true`, { signal }).catch(() => {});
-        if (legacyStopped) log('start', 'info', '已收掉老版本遗留在 logs/ 下的日志流');
+        // 老位置顺手收一次：v0.9 之前是 logs/，中间短暂用过隐藏目录 .dpdeck/
+        for (const dir of ['logs', '.dpdeck']) {
+          const oldPid = path.posix.join(remoteDir, dir, `dpdeck-${svc}.launcher.pid`);
+          const oldOut = path.posix.join(remoteDir, dir, `dpdeck-${svc}.out`);
+          const stopped = await transport
+            .stopLogStream(oldPid, { signal, expect: logStreamExpect })
+            .catch(() => false);
+          await transport.run(`rm -f ${shq(oldPid)} ${shq(oldOut)} 2>/dev/null || true`, { signal }).catch(() => {});
+          if (stopped) log('start', 'info', `已收掉老位置 ${dir}/ 下遗留的日志流`);
+        }
         // 上一个日志流还挂着的话先收掉：脚本的 log 模式是个常驻 tail，
         // 不收掉就每部署一次多一个写手（日志按份数重复），换服务还会串台。
         const stopped = await transport

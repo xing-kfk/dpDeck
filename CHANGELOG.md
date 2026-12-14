@@ -19,7 +19,7 @@
 ### 修复
 
 - **远端不再往业务的 `logs/` 里塞东西**：启动输出和日志流 pidfile 挪到专用目录
-  `.dpdeck/`（`dpdeck-<模块名>.out` / `dpdeck-<模块名>.launcher.pid`）。业务自己的 logs/
+  `dpdeck/`（`dpdeck-<模块名>.out` / `dpdeck-<模块名>.launcher.pid`）。业务自己的 logs/
   常有轮转和清理脚本，混进去容易被误删/误归档；升级后首次部署会把老位置残留的
   `logs/dpdeck-*.out`、`logs/dpdeck-*.launcher.pid` 顺手收掉（含那个还在 tail 的进程）
 - **日志流 pidfile 判活结束即删**：原来一直留在远端攒过期 pid，现在收尾时连 `.out` 一起清
