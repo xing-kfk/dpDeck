@@ -13,7 +13,7 @@ const PHASES = [
   { key: 'done', label: '完成' },
 ];
 
-export const TERMINAL = new Set(['success', 'failed', 'timeout', 'canceled', 'skipped']);
+export const TERMINAL = new Set(['success', 'failed', 'timeout', 'canceled', 'skipped', 'interrupted']);
 
 /** 一条历史/存档的时间戳（毫秒）：优先结束时间，其次创建 / 更新时间；解析不出来返回 0 */
 function timeOf(rec) {
@@ -261,11 +261,16 @@ export class RunStore {
     if (error) run.error = error;
     if (status !== 'running') {
       const last = run.phases.filter((p) => p.status === 'running');
-      const phaseStatus = status === 'success' ? 'done' : status === 'canceled' ? 'skipped' : 'failed';
-      for (const p of last) this.phaseDone(run, p.key, { status: phaseStatus, detail: status === 'canceled' ? '已取消' : error?.slice?.(0, 200) });
+      const phaseStatus = status === 'success' ? 'done' : status === 'canceled' || status === 'interrupted' ? 'skipped' : 'failed';
+      for (const p of last) {
+        this.phaseDone(run, p.key, {
+          status: phaseStatus,
+          detail: status === 'canceled' ? '已取消' : status === 'interrupted' ? '已中断' : error?.slice?.(0, 200),
+        });
+      }
       const donePhase = run.phases.find((p) => p.key === 'done');
       if (donePhase && donePhase.status === 'pending') {
-        donePhase.status = status === 'success' ? 'done' : status === 'canceled' ? 'skipped' : 'failed';
+        donePhase.status = status === 'success' ? 'done' : status === 'canceled' || status === 'interrupted' ? 'skipped' : 'failed';
         donePhase.finishedAt = run.finishedAt;
       }
     }

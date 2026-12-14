@@ -219,7 +219,7 @@ async function main() {
   // 崩溃也要留下痕迹：不然只有“服务没了”，没有任何线索
   process.on('unhandledRejection', (reason) => {
     console.error(`\n  ✖ 未处理的 Promise 拒绝：${reason?.stack || reason}`);
-    console.error('  进程退出，交由 launchd/手动重启（在飞任务会被标成「已中断」）');
+    console.error('  进程退出，交由外部守护或手动重启（在飞任务会被标成「已中断」）');
   });
   process.on('uncaughtException', (err) => {
     console.error(`\n  ✖ 未捕获异常：${err?.stack || err}`);

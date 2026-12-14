@@ -357,11 +357,6 @@ export function startRunWatcher(intervalMs = 5000) {
   return watchTimer;
 }
 
-export function stopRunWatcher() {
-  if (watchTimer) clearInterval(watchTimer);
-  watchTimer = null;
-}
-
 function createRunCard(run) {
   const root = document.createElement('div');
   root.className = 'run-card';
