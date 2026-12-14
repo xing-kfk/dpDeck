@@ -10,6 +10,13 @@ import { findArtifact, template } from './config.js';
 const shq = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
 
 /**
+ * 远端放「dpDeck 自己的东西」的目录名（启动输出 .out + 日志流 pidfile）。
+ * 特意用点开头 + dpdeck 前缀：业务自己的 logs/ 里可能有日志轮转、清理脚本，
+ * 混进去容易被当成自家文件删掉或归档。
+ */
+const DP_LOG_DIR = '.dpdeck';
+
+/**
  * 把刚打好的产物定格成一份快照。
  *
  * 同一个 worktree 上并发部署时，排在后面的那条一出构建锁就会重新打包、覆盖 target/；
@@ -407,8 +414,9 @@ export class DeployEngine {
       // 启动输出/pid 都按「模块名」落盘：同一个 remoteDir 下可能同时部署好几个模块，
       // 共用 logs/boot.out 会互相串台（A 的启动日志里冒出 B 的日志、还互相清空）。
       const svc = String(profile.service || 'app').replace(/[^\w.@-]+/g, '-').replace(/^-+|-+$/g, '') || 'app';
-      const bootLog = path.posix.join(remoteDir, 'logs', `dpdeck-${svc}.out`);
-      const launcherPidFile = path.posix.join(remoteDir, 'logs', `dpdeck-${svc}.launcher.pid`);
+      // 专用目录名：绝不和业务自己的 logs/ 混在一起（免得被日志轮转、清理脚本当自家文件处理）
+      const bootLog = path.posix.join(remoteDir, DP_LOG_DIR, `dpdeck-${svc}.out`);
+      const launcherPidFile = path.posix.join(remoteDir, DP_LOG_DIR, `dpdeck-${svc}.launcher.pid`);
       logStreamPidFile = launcherPidFile;
       const startEnv = {
         ...(profile.variables || {}),
@@ -435,6 +443,15 @@ export class DeployEngine {
       if (logSource === 'output') {
         logStreamFile = bootLog;
         logStreamExpect = path.posix.basename(profile.script || '') || '';
+        // 老版本把 out/pidfile 放在业务 logs/ 下：升级后顺手收一次，
+        // 否则上一次留下的常驻 tail 会继续往老文件写，白占一个进程
+        const legacyPid = path.posix.join(remoteDir, 'logs', `dpdeck-${svc}.launcher.pid`);
+        const legacyOut = path.posix.join(remoteDir, 'logs', `dpdeck-${svc}.out`);
+        const legacyStopped = await transport
+          .stopLogStream(legacyPid, { signal, expect: logStreamExpect })
+          .catch(() => false);
+        await transport.run(`rm -f ${shq(legacyPid)} ${shq(legacyOut)} 2>/dev/null || true`, { signal }).catch(() => {});
+        if (legacyStopped) log('start', 'info', '已收掉老版本遗留在 logs/ 下的日志流');
         // 上一个日志流还挂着的话先收掉：脚本的 log 模式是个常驻 tail，
         // 不收掉就每部署一次多一个写手（日志按份数重复），换服务还会串台。
         const stopped = await transport
@@ -521,6 +538,8 @@ export class DeployEngine {
       if (logStreamPidFile) {
         // 先把脚本那边的 tail 收掉，再删 out 文件：否则删了它还在往（已删除的）inode 写
         await transport?.stopLogStream(logStreamPidFile, { expect: logStreamExpect }).catch(() => false);
+        // pidfile 只服务于本次看护，收尾就删，别在远端攒一堆过期 pid
+        await transport?.run(`rm -f ${shq(logStreamPidFile)} 2>/dev/null || true`).catch(() => {});
       }
       if (logStreamFile) {
         // 判定结果已经落到本次 run 的日志里了，远端这个 .out 不留，免得一天下来堆一地

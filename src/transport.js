@@ -222,7 +222,8 @@ export class Transport {
 
     const outFile = bootLog || '/dev/null';
     // pidfile 也按服务分开：同目录多模块部署时不能互相覆盖
-    const pidPath = pidFile || `${remoteDir}/logs/launcher.pid`;
+    // 落在 .dpdeck/ 下，和业务自己的 logs/ 分开
+    const pidPath = pidFile || `${remoteDir}/.dpdeck/launcher.pid`;
     // macOS 本地没有 setsid；远程 Linux 用 setsid 彻底脱离 SSH 会话
     const detach = this.isLocal ? '' : 'setsid ';
     // 关键：把后台任务的三个 fd 全部重定向走，父 shell 立刻退出，
