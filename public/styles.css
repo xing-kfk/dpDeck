@@ -846,7 +846,10 @@ body {
   padding: 3px 20px 3px 7px;
   border-radius: 6px;
   cursor: pointer;
+  /* 占满「分支」这一列：分支名长短不同，下拉框也保持一样宽 */
+  width: 100%;
   max-width: 150px;
+  text-overflow: ellipsis;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='8' viewBox='0 0 10 10'%3E%3Cpath d='M2 4l3 3 3-3' stroke='%23b79cff' stroke-width='1.4' fill='none'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 6px center;
@@ -1045,7 +1048,8 @@ body {
 .scan-art-glob { color: var(--accent); }
 
 @media (max-width: 1100px) {
-  .trow { grid-template-columns: 26px 1fr 1fr auto; }
+  /* 窄屏分支列也定宽，否则下拉框又会按分支名长短变宽 */
+  .trow { grid-template-columns: 26px 1fr 1fr 140px; }
   .trow .t-dir, .trow .t-port { display: none; }
 }
 @media (max-width: 760px) {
