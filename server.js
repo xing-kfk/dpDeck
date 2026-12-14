@@ -14,6 +14,20 @@ import { setWorktreeRoot } from './src/git.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
+/**
+ * 常驻服务不能因为「日志写不出去」就崩掉。
+ * 从 IDE 终端、nohup、supervisor 的管道里启动时，父进程一退出 stdout 管道就断了，
+ * 下一次 console.log 会抛 EPIPE —— Node 默认把它当作未捕获异常，整个进程直接退出。
+ * 这里把所有输出流的错误吞掉：最多丢一行日志，服务照跑。
+ */
+function mutePipeErrors(stream) {
+  stream.on('error', () => {
+    /* EPIPE / ERR_STREAM_DESTROYED 等，一律忽略 */
+  });
+}
+mutePipeErrors(process.stdout);
+mutePipeErrors(process.stderr);
+
 function parseArgs(argv) {
   const out = { port: 7788, host: '127.0.0.1', config: null, workspace: null, dataDir: null };
   for (let i = 0; i < argv.length; i++) {
