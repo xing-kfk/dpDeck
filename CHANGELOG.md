@@ -15,8 +15,6 @@
   正常退出（SIGTERM/SIGINT/SIGHUP）也会先把在跑的部署标成已中断再走
 - **崩溃留痕**：`unhandledRejection` / `uncaughtException` 现在会把堆栈打到日志再退出，
   不再是"服务没了、什么线索都没有"
-- **launchd 托管脚本**：`scripts/run-server.sh` + `scripts/install-launchd.sh`，
-  把服务从「某个终端/会话的子进程」变成常驻服务（异常退出自动拉起，日志落 `data/server.log`）
 
 ### 修复
 
