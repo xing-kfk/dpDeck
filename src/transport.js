@@ -339,11 +339,6 @@ export class Transport {
     }
   }
 
-  async exists(remoteFile) {
-    const r = await this.run(`test -e ${q(remoteFile)} && echo yes || echo no`);
-    return stripAnsi(r.stdout).includes('yes');
-  }
-
   async probe() {
     const s = this.server;
     const out = { server: s.name, transport: s.transport, auth: s.password ? 'password' : s.key ? 'key' : 'agent', ok: false, info: {} };

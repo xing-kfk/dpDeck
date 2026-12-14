@@ -12,6 +12,7 @@ export const GLOBAL_DEFAULTS = {
   extra: [],
   script: './start.sh',
   keepReleases: 5,
+  backup: false,
   layout: 'fixed',
   log: {
     path: 'logs/app.log',

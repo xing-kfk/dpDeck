@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS targets (
   port          INTEGER,
   artifact      TEXT,
   keep_releases INTEGER,
+  backup        INTEGER NOT NULL DEFAULT 0,
   layout        TEXT,
   variables     TEXT,
   extra         TEXT,
@@ -116,6 +117,10 @@ function migrate(db) {
   const tcols = new Set(db.prepare('PRAGMA table_info(targets)').all().map((c) => c.name));
   if (!tcols.has('work_dir')) {
     db.exec('ALTER TABLE targets ADD COLUMN work_dir TEXT');
+  }
+  if (!tcols.has('backup')) {
+    // 老库补列：默认 0（不备份），和「默认不开启」保持一致
+    db.exec('ALTER TABLE targets ADD COLUMN backup INTEGER NOT NULL DEFAULT 0');
   }
 }
 
@@ -186,6 +191,7 @@ export function readAll(db) {
       port: num(r.port),
       artifact: r.artifact || '',
       keepReleases: num(r.keep_releases),
+      backup: !!r.backup,
       layout: r.layout || '',
       variables: j(r.variables, {}),
       extra: j(r.extra, []),
@@ -267,8 +273,8 @@ export function writeAll(db, data) {
     );
 
     const insTarget = db.prepare(`INSERT INTO targets
-      (id, server_id, module_id, env, branch, remote_dir, work_dir, script, script_args, port, artifact, keep_releases, layout, variables, extra, log, note, position)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      (id, server_id, module_id, env, branch, remote_dir, work_dir, script, script_args, port, artifact, keep_releases, backup, layout, variables, extra, log, note, position)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     data.targets.forEach((t, i) =>
       insTarget.run(
         t.id,
@@ -283,6 +289,7 @@ export function writeAll(db, data) {
         N(t.port),
         t.artifact || null,
         N(t.keepReleases),
+        t.backup ? 1 : 0,
         t.layout || null,
         S(t.variables || {}),
         S(t.extra || []),

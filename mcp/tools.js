@@ -167,6 +167,8 @@ export const TOOLS = [
         script: { type: 'string', description: '启动脚本，如 ./38020_terminalCenter.sh，默认 ./start.sh' },
         scriptArgs: { type: 'string', description: '脚本参数，如 restart log' },
         port: { type: 'number' },
+        keepReleases: { type: 'number', description: '开了备份才生效：dpdeckbackup/ 里只留最近 N 份，默认 5' },
+        backup: { type: 'boolean', description: '覆盖前是否把目标机上的旧 jar 备份到 dpdeckbackup/，默认 false' },
         log: { type: 'object', description: '{ source: file|output, path, success, failure, timeoutSec, graceSec }；output = 跟踪启动命令自己的输出' },
         variables: { type: 'object', description: '注入的环境变量' },
       },

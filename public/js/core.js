@@ -309,6 +309,10 @@ function renderFields(fields, vals, reflow, showErr) {
     } else if (f.type === 'textarea' || f.type === 'kv' || f.type === 'list') {
       const text = f.type === 'kv' ? kvToText(v) : f.type === 'list' ? (Array.isArray(v) ? v.join(', ') : v || '') : v;
       input = `<textarea data-key="${f.key}" rows="${f.rows || 3}" placeholder="${esc(f.placeholder || '')}">${esc(text)}</textarea>`;
+    } else if (f.type === 'switch') {
+      input = `<label class="toggle sw"><input type="checkbox" data-key="${f.key}" ${v ? 'checked' : ''} /><span>${esc(
+        f.text || '开启'
+      )}</span></label>`;
     } else if (f.type === 'checkboxes') {
       const sel = new Set(Array.isArray(v) ? v : []);
       input = `<div class="cb-list">${(f.options || [])
@@ -508,7 +512,8 @@ function collect(fields, grid, base) {
       out[f.key] = $$('input[type="checkbox"]', grid)
         .filter((c) => c.dataset.key === f.key && c.checked)
         .map((c) => c.value);
-    } else if (f.type === 'number') out[f.key] = raw === '' ? null : Number(raw);
+    } else if (f.type === 'switch') out[f.key] = !!el.checked;
+    else if (f.type === 'number') out[f.key] = raw === '' ? null : Number(raw);
     else if (f.type === 'kv') out[f.key] = textToKv(raw);
     else if (f.type === 'list') out[f.key] = raw.split(',').map((s) => s.trim()).filter(Boolean);
     else out[f.key] = raw;
@@ -714,7 +719,14 @@ export function TARGET_FIELDS({ servers, modules }) {
     },
     { key: 'script', label: '启动脚本', type: 'text', placeholder: './38020_terminalCenter.sh', help: '相对命令执行目录，或绝对路径' },
     { key: 'scriptArgs', label: '脚本参数', type: 'text', placeholder: 'restart log', help: '按空格拼在脚本后面' },
-    { key: 'keepReleases', label: '保留备份数', type: 'number', placeholder: '5' },
+    { key: 'keepReleases', label: '保留备份数', type: 'number', placeholder: '5', help: '开了备份才生效：dpdeckbackup/ 里只留最近 N 份' },
+    {
+      key: 'backup',
+      label: '覆盖前备份旧包',
+      type: 'switch',
+      text: '开启（备份到 dpdeckbackup/）',
+      help: '默认关闭。开启后每次上传前把目标机上现有的同名 jar 复制一份，按「保留备份数」自动清旧份',
+    },
     ...LOG_FIELDS,
     { type: 'section', label: '环境变量' },
     { key: 'variables', label: '注入变量', type: 'kv', full: true, rows: 3, placeholder: 'SPRING_PROFILES_ACTIVE=test\nJAVA_OPTS=-Xmx1g' },

@@ -17,6 +17,17 @@ const shq = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
 const DP_LOG_DIR = 'dpdeck';
 
 /**
+ * 从产物名推出「同一服务」的 jar 前缀：
+ * driverCenter-5.2.2-SNAPSHOT.jar → driverCenter，log-center.jar → log-center。
+ * 启动脚本一般会把 <前缀>-<版本>.jar 改名为 <前缀>.jar，备份要按前缀找。
+ */
+const jarPrefix = (name) => {
+  const base = String(name || '').replace(/\.jar$/i, '');
+  const m = base.match(/^(.+?)(?=-\d)/);
+  return m ? m[1] : base;
+};
+
+/**
  * 把刚打好的产物定格成一份快照。
  *
  * 同一个 worktree 上并发部署时，排在后面的那条一出构建锁就会重新打包、覆盖 target/；
@@ -363,12 +374,33 @@ export class DeployEngine {
         ? path.posix.join(remoteDir, 'releases', stamp, artifactName)
         : path.posix.join(remoteDir, artifactName);
 
-      if (profile.layout !== 'timestamped') {
-        const exists = await transport.exists(remoteFile);
-        if (exists) {
-          const backup = path.posix.join(remoteDir, '.backup', `${artifactName}.${stamp}`);
-          await transport.run(`mkdir -p ${shq(backup.replace(/\/[^/]+$/, ''))} && cp -f ${shq(remoteFile)} ${shq(backup)} 2>/dev/null || true`, { signal });
-          log('upload', 'info', `已备份旧包 → ${backup}`);
+      if (profile.layout !== 'timestamped' && profile.backup) {
+        // 备份目录用可见名（dpdeckbackup），跟业务自己的 bak/backup 区分开。
+        // 注意不能只判断「带版本号的文件名」在不在：启动脚本通常会把 driverCenter-<版本>.jar
+        // mv 成 driverCenter.jar，带版本号的那个上传前并不存在。所以按「前缀」把目录里
+        // 同一服务的 jar 都备一份（driverCenter.jar、残留的 driverCenter-<旧版本>.jar）。
+        const backupDir = path.posix.join(remoteDir, 'dpdeckbackup');
+        const prefix = jarPrefix(artifactName).replace(/[^\w.@-]+/g, '');
+        // 备份名用本地时间（stamp 是 UTC，给人看的时间还是本地直观）
+        const backupStamp = new Date().toLocaleString('sv-SE').replace(/[-: ]/g, '');
+        const cmd =
+          `mkdir -p ${shq(backupDir)}; cd ${shq(remoteDir)} 2>/dev/null || exit 0; n=0; ` +
+          // 这里不能给 glob 加引号，加了就不展开（会去匹配字面量 driverCenter*.jar）
+          `for f in ${prefix}*.jar; do [ -f "$f" ] || continue; ` +
+          `cp -f -- "$f" ${shq(`${backupDir}/`)}"$f.${backupStamp}" && n=$((n+1)); done; echo "BACKED=$n"`;
+        const r = await transport.run(cmd, { signal }).catch(() => ({ stdout: '' }));
+        const n = Number((stripAnsi(r.stdout || '').match(/BACKED=(\d+)/) || [])[1] || 0);
+        if (n > 0) log('upload', 'info', `已备份 ${n} 个旧包 → ${backupDir}/（${prefix}*.jar.${backupStamp}）`);
+        else log('upload', 'info', '目标机上没有可备份的旧 jar（首次部署）');
+        // 按「保留备份数」清旧份，避免备份目录无限长
+        const keep = Number(profile.keepReleases) || 0;
+        if (n > 0 && keep > 0) {
+          await transport
+            .run(
+              `cd ${shq(backupDir)} 2>/dev/null && ls -1t 2>/dev/null | tail -n +${keep + 1} | while read -r f; do rm -f -- "$f"; done || true`,
+              { signal }
+            )
+            .catch(() => {});
         }
       }
 

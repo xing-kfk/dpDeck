@@ -102,7 +102,8 @@ data/
 2. **检出**：分支/提交一致就用工作区，不同才建 worktree（结束即删）；不在 git 仓库也能跑（跳过并提示）
 3. **打包**：仓库根整包，同工程目录串行构建；同模块并发时后一条排队等前面打完（不中断），产物打完即定格快照
 4. **校验**：按 glob 找最新 jar（排除 `*.sources.jar`）
-5. **上传**：系统 `ssh`（支持 `~/.ssh/config`、跳板机、密钥），流式 + 字节校验 + 进度，覆盖前备份到 `.backup/`
+5. **上传**：系统 `ssh`（支持 `~/.ssh/config`、跳板机、密钥），流式 + 字节校验 + 进度。
+   部署关系里勾了「覆盖前备份」才会把旧 jar 复制到 `dpdeckbackup/`（按「保留备份数」自动清旧份，默认关闭）
 6. **启动**：`workDir` 下 `nohup setsid bash -lc "<script> <args>"`，输出进 `dpdeck/dpdeck-<模块名>.out`
    （专用目录，不碰业务 `logs/`），注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR`；
    脚本写了 `logs/app.pid` 会读回来当 pid
@@ -154,7 +155,6 @@ data/
 - 认证走 `SSH_ASKPASS`（OpenSSH ≥ 8.4），老版本退回 `sshpass`；密码不进 `ps`、不写日志
 - 构建在**本机**跑：要能 `mvn`/`gradle`、`ssh`；Windows 需 Git Bash / WSL 提供 `bash`/`ssh`
 - 上传走 `cat > file` 管道（兼容性最好，无断点续传），超大包建议走制品库
-- 「保留备份数」(`keepReleases`) 目前只存不用，`.backup/` 不会自动清理
 
 ## 目录结构
 

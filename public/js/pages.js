@@ -505,7 +505,9 @@ function targetTable(list, { showServer = false, showEnv = true } = {}) {
         <td class="path wrap" title="${esc(t.remoteDirResolved)}">${esc(shortPath(t.remoteDirResolved) || '—')}</td>
         <td class="path wrap" title="${esc(`cd ${t.workDirResolved || ''} && ${t.startCommand || ''}`)}">${esc(
           t.startCommand || '—'
-        )}${t.log?.source === 'output' ? ' <span class="badge">输出日志</span>' : ''}</td>
+        )}${t.log?.source === 'output' ? ' <span class="badge">输出日志</span>' : ''}${
+          t.backup ? ' <span class="badge ok" title="上传前备份到 dpdeckbackup/">备份</span>' : ''
+        }</td>
         <td class="mono">${t.port == null ? '—' : esc(t.port)}</td>
         <td><div class="row-actions">
           <button class="mini" data-act="edit">编辑</button>
@@ -660,6 +662,7 @@ const targetBody = (v) => {
     script: v.script,
     scriptArgs: v.scriptArgs,
     keepReleases: v.keepReleases,
+    backup: !!v.backup,
     variables: v.variables,
     log,
   };
@@ -674,7 +677,7 @@ export async function addTarget(preset = {}) {
     title: '新增部署关系',
     sub: '服务器 × 模块',
     fields: TARGET_FIELDS({ servers: list, modules: mods }),
-    values: { script: './start.sh', scriptArgs: '', logSource: 'file', logPath: 'logs/app.log', ...preset },
+    values: { script: './start.sh', scriptArgs: '', logSource: 'file', logPath: 'logs/app.log', backup: false, ...preset },
     onSubmit: async (vals) => {
       await api('/api/targets', { method: 'POST', body: targetBody(vals) });
       toast('部署关系已添加', 'ok');

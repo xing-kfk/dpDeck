@@ -235,6 +235,7 @@ export class Store {
       port: t.port == null || t.port === '' ? null : Number(t.port),
       artifact: t.artifact || '',
       keepReleases: t.keepReleases == null ? null : Number(t.keepReleases),
+      backup: !!t.backup,
       layout: t.layout || '',
       variables: t.variables || {},
       extra: t.extra || [],
@@ -369,6 +370,7 @@ export class Store {
         port: null,
         artifact: '',
         keepReleases: null,
+        backup: false,
         layout: '',
         variables: {},
         extra: [],
@@ -385,6 +387,7 @@ export class Store {
     if (patch.keepReleases !== undefined) {
       tgt.keepReleases = patch.keepReleases === '' || patch.keepReleases == null ? null : Number(patch.keepReleases);
     }
+    if (patch.backup !== undefined) tgt.backup = !!patch.backup;
     if (patch.variables !== undefined) tgt.variables = patch.variables || {};
     if (patch.extra !== undefined) tgt.extra = patch.extra || [];
     if (patch.log !== undefined) tgt.log = patch.log || {};
@@ -428,6 +431,7 @@ export class Store {
         port: null,
         artifact: '',
         keepReleases: null,
+        backup: false,
         layout: '',
         variables: {},
         extra: [],
@@ -588,6 +592,8 @@ export class Store {
         .join(' ')
         .trim(),
       keepReleases: t.keepReleases ?? GLOBAL_DEFAULTS.keepReleases,
+      // 覆盖前是否备份旧包（备份到 <remoteDir>/dpdeckbackup/），默认关闭
+      backup: t.backup === undefined ? !!GLOBAL_DEFAULTS.backup : !!t.backup,
       layout: t.layout || GLOBAL_DEFAULTS.layout,
       port: t.port,
       variables: t.variables || {},
