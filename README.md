@@ -168,4 +168,4 @@ scripts/          gen-demo（演示环境）、smoke（冒烟）
 test/             e2e + MCP 自测
 ```
 
-版本策略：**1.0 为正式版**，0.x 不按单次改动升号 —— 日常改动记在 `CHANGELOG.md` 的 `Unreleased`，到里程碑再归入版本。
+版本策略：遵循语义化版本，日常改动记在 `CHANGELOG.md` 的 `Unreleased`，到里程碑再整段归入版本。
