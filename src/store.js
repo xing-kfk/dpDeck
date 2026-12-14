@@ -592,7 +592,7 @@ export class Store {
         .join(' ')
         .trim(),
       keepReleases: t.keepReleases ?? GLOBAL_DEFAULTS.keepReleases,
-      // 覆盖前是否备份旧包（备份到 <remoteDir>/dpdeckbackup/），默认关闭
+      // 覆盖前是否备份旧包（备份到 <remoteDir>/dpdeck/backup/），默认关闭
       backup: t.backup === undefined ? !!GLOBAL_DEFAULTS.backup : !!t.backup,
       layout: t.layout || GLOBAL_DEFAULTS.layout,
       port: t.port,

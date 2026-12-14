@@ -375,11 +375,11 @@ export class DeployEngine {
         : path.posix.join(remoteDir, artifactName);
 
       if (profile.layout !== 'timestamped' && profile.backup) {
-        // 备份目录用可见名（dpdeckbackup），跟业务自己的 bak/backup 区分开。
-        // 注意不能只判断「带版本号的文件名」在不在：启动脚本通常会把 driverCenter-<版本>.jar
-        // mv 成 driverCenter.jar，带版本号的那个上传前并不存在。所以按「前缀」把目录里
-        // 同一服务的 jar 都备一份（driverCenter.jar、残留的 driverCenter-<旧版本>.jar）。
-        const backupDir = path.posix.join(remoteDir, 'dpdeckbackup');
+        // 备份目录挂在 dpdeck/ 下（和启动输出、日志流 pidfile 同一处），
+        // 不掺进业务自己的 bak/backup，也不用隐藏目录
+        const backupDir = path.posix.join(remoteDir, DP_LOG_DIR, 'backup');
+        // 按「前缀」而不是「带版本号的文件名」找旧包：启动脚本一般会把
+        // driverCenter-<版本>.jar mv 成 driverCenter.jar，那个带版本号的上传前并不存在
         const prefix = jarPrefix(artifactName).replace(/[^\w.@-]+/g, '');
         // 备份名用本地时间（stamp 是 UTC，给人看的时间还是本地直观）
         const backupStamp = new Date().toLocaleString('sv-SE').replace(/[-: ]/g, '');

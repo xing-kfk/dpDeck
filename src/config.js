@@ -11,7 +11,7 @@ export const GLOBAL_DEFAULTS = {
   artifact: 'target/*.jar',
   extra: [],
   script: './start.sh',
-  keepReleases: 5,
+  keepReleases: 1,
   backup: false,
   layout: 'fixed',
   log: {

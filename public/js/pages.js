@@ -506,7 +506,7 @@ function targetTable(list, { showServer = false, showEnv = true } = {}) {
         <td class="path wrap" title="${esc(`cd ${t.workDirResolved || ''} && ${t.startCommand || ''}`)}">${esc(
           t.startCommand || '—'
         )}${t.log?.source === 'output' ? ' <span class="badge">输出日志</span>' : ''}${
-          t.backup ? ' <span class="badge ok" title="上传前备份到 dpdeckbackup/">备份</span>' : ''
+          t.backup ? ' <span class="badge ok" title="上传前备份到 dpdeck/backup/">备份</span>' : ''
         }</td>
         <td class="mono">${t.port == null ? '—' : esc(t.port)}</td>
         <td><div class="row-actions">

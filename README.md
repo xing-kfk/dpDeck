@@ -103,7 +103,7 @@ data/
 3. **打包**：仓库根整包，同工程目录串行构建；同模块并发时后一条排队等前面打完（不中断），产物打完即定格快照
 4. **校验**：按 glob 找最新 jar（排除 `*.sources.jar`）
 5. **上传**：系统 `ssh`（支持 `~/.ssh/config`、跳板机、密钥），流式 + 字节校验 + 进度。
-   部署关系里勾了「覆盖前备份」才会把旧 jar 复制到 `dpdeckbackup/`（按「保留备份数」自动清旧份，默认关闭）
+   部署关系里勾了「覆盖前备份」才会把旧 jar 复制到 `dpdeck/backup/`（按「保留备份数」自动清旧份，默认只留 1 份、默认关闭）
 6. **启动**：`workDir` 下 `nohup setsid bash -lc "<script> <args>"`，输出进 `dpdeck/dpdeck-<模块名>.out`
    （专用目录，不碰业务 `logs/`），注入 `DPDECK_SERVICE / ENV / BRANCH / COMMIT / JAR / PORT / REMOTE_DIR`；
    脚本写了 `logs/app.pid` 会读回来当 pid
