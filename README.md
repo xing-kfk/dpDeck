@@ -146,7 +146,7 @@ meta      workspace / defaults / version
    - `output` 型结束时收掉脚本里那个常驻 `tail -f`（不留多余写手），并删掉本次的 `.out`
 
 失败时 `run.error` 是一句「为什么失败」的结论，AI 拿到的就是它。
-日志两种来源：`file`（默认，跟应用自己写的日志文件）、`output`（跟启动命令输出，适合 `xxx.sh restart log` 这类把日志吐到终端的脚本；写 `logs/dpdeck-<模块名>.out`，每个模块一个文件）。
+日志两种来源：`file`（默认，跟应用自己写的日志文件）、`output`（跟启动命令输出，适合 `xxx.sh restart log` 这类把日志吐到终端的脚本；写 `logs/dpdeck-<模块名>.out`，每个模块一个文件，选了它「日志路径」会自动隐藏）。
 
 ---
 

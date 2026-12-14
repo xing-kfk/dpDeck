@@ -132,8 +132,9 @@ export function setCollapsedBulk(keys, wantCollapsed) {
 /**
  * 打开抽屉表单
  * @param {{title,sub,fields,values,submitText,onSubmit,onDelete}} opts
- * fields item: {key,label,type,options,placeholder,help,required,full,rows,reflow,default,step}
+ * fields item: {key,label,type,options,placeholder,help,required,full,rows,reflow,default,step,when}
  *   type: text | number | password | select | textarea | kv | list | branch | section
+ *   when: (values) => boolean，返回 false 时这一项隐藏（值仍保留，提交时原样带上）
  */
 export function openDrawer({ title, sub, fields, values = {}, submitText = '保存', onSubmit, onDelete = null }) {
   return new Promise((resolve) => {
@@ -178,10 +179,14 @@ export function openDrawer({ title, sub, fields, values = {}, submitText = '保�
           <button class="btn primary sm" data-act="submit">${esc(submitText)}</button>
         </div>`;
       const grid = $('#formGrid', drawer);
-      grid.appendChild(renderFields(fields, vals, () => {
+      // reflow：只按键值收放字段（条件显示的字段靠 when 声明），不重建表单，
+      // 否则一切换下拉，抽屉的滚动位置和正在编辑的输入就跳走了
+      const refresh = () => {
         vals = collect(fields, grid, vals);
-        paint();
-      }, showErr));
+        applyFieldVisibility(grid, fields, vals);
+      };
+      grid.appendChild(renderFields(fields, vals, refresh, showErr));
+      applyFieldVisibility(grid, fields, vals);
 
       // 部署关系：实时预览最终执行的命令，避免目录/脚本拼错
       if (fields.some((f) => f.key === 'script')) {
@@ -275,17 +280,22 @@ function renderFields(fields, vals, reflow, showErr) {
   const holder = document.createElement('div');
   holder.style.display = 'contents';
   const frag = document.createDocumentFragment();
+  let sectionIdx = -1;
 
   for (const f of fields) {
     if (f.type === 'section') {
       const s = document.createElement('div');
       s.className = 'form-section';
       s.textContent = f.label;
+      s.dataset.sec = String(++sectionIdx);
       frag.appendChild(s);
       continue;
     }
     const wrap = document.createElement('div');
     wrap.className = `fg ${f.full ? 'full' : ''}`;
+    wrap.dataset.fg = f.key;
+    // when: 由其它字段的值决定这一项显不显示（比如日志来源=启动输出时不需要日志路径）
+    if (f.when && !f.when(vals)) wrap.hidden = true;
     const v = vals[f.key] ?? f.default ?? '';
     const label = `<label>${esc(f.label)}${f.required ? '<span class="req">*</span>' : ''}</label>`;
     let input = '';
@@ -455,6 +465,36 @@ function renderFields(fields, vals, reflow, showErr) {
   return holder;
 }
 
+/**
+ * 按当前值收放「有 when 条件的字段」，顺便把整组都隐掉的小标题也收起。
+ * 只切 hidden，不重建 DOM —— 切换下拉时滚动位置和光标都留在原地，不会跳。
+ */
+function applyFieldVisibility(box, fields, vals) {
+  const visible = new Map();
+  for (const f of fields) {
+    if (f.type === 'section') continue;
+    const el = box.querySelector(`[data-fg="${f.key}"]`);
+    const show = !f.when || !!f.when(vals);
+    if (el) el.hidden = !show;
+    visible.set(f.key, show);
+  }
+  let idx = -1;
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i];
+    if (f.type !== 'section') continue;
+    idx++;
+    let any = false;
+    for (let j = i + 1; j < fields.length && fields[j].type !== 'section'; j++) {
+      if (fields[j].type !== 'section' && visible.get(fields[j].key)) {
+        any = true;
+        break;
+      }
+    }
+    const el = box.querySelector(`[data-sec="${idx}"]`);
+    if (el) el.hidden = !any;
+  }
+}
+
 function collect(fields, grid, base) {
   const out = { ...base };
   for (const f of fields) {
@@ -599,7 +639,15 @@ export const LOG_FIELDS = [
     ],
     help: '应用自己写日志选「文件」；像 restart log 这种脚本直接吐日志到终端的选「输出」',
   },
-  { key: 'logPath', label: '日志路径', type: 'text', default: 'logs/app.log', help: '日志来源=文件 时用；相对 jar 目录，或绝对路径' },
+  {
+    key: 'logPath',
+    label: '日志路径',
+    type: 'text',
+    default: 'logs/app.log',
+    // 跟启动命令输出时，日志是 dpDeck 自己接的 .out，用不到路径
+    when: (v) => (v.logSource || 'file') === 'file',
+    help: '相对 jar 目录，或绝对路径（日志来源=文件 时用）',
+  },
   {
     key: 'logSuccess',
     label: '启动成功标志',
